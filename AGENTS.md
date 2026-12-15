@@ -4,7 +4,7 @@
 
 ## 项目一句话
 
-把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude 全系 + GPT-5.6(Sol / Terra / Luna)走**完全相同**的上游,两个协议端点都可用。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
+把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude 全系 + GPT-5.6(Sol / Terra / Luna)走**完全相同**的上游,两个协议端点都可用。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 24.22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
 
 ## Monorepo 边界
 
@@ -145,7 +145,7 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 - **AWS SSO OIDC wire**:Smithy 协议,请求 / 响应都是 camelCase
 - **API key 比较**:必须 `crypto.timingSafeEqual`
 - **SQLite 凭据不可跨机器**:refresh 可能返回新 refreshToken 写回 SQLite
-- **better-sqlite3 跨架构**:Mac → Linux 容器构建必须在 builder 阶段编译
+- **better-sqlite3 不在本地编译**:随包带各平台的 N-API 预编译包;pnpm 不认它的 `gypfile: false`、会硬跑 node-gyp,所以列在根 `package.json` 的 `ignoredBuiltDependencies`
 
 ### 请求转换 · 工具(Claude→Kiro)
 

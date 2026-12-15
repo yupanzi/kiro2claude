@@ -3,7 +3,7 @@
 把 kiro-cli(Kiro 后端)包装成 **Anthropic Messages + OpenAI Chat Completions / Responses** 双协议网关:改个 base URL,Claude Code、Codex CLI 与各家 SDK 即可接入,账单走你的 kiro-cli。支持流式、工具调用、Vision、原生 reasoning、hosted WebSearch 与 `count_tokens`。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-![Node](https://img.shields.io/badge/node->=22-brightgreen.svg)
+![Node](https://img.shields.io/badge/node->=24.22-brightgreen.svg)
 [![ghcr](https://img.shields.io/badge/ghcr.io-yupanzi%2Fkiro2claude-2496ED.svg)](https://github.com/yupanzi/kiro2claude/pkgs/container/kiro2claude)
 
 > **免责声明**:非官方项目,与 AWS、Amazon、Anthropic、OpenAI、Kiro 均无关联、未获授权;上述名称为各自所有者的商标,此处仅用于说明 API 协议兼容。仅供学习研究、非商业用途;接入第三方代理**可能违反上游服务条款并导致账号封停**。软件按 [MIT](./LICENSE)「原样(AS IS)」提供、不含任何担保,**风险与法律责任自负**。

@@ -138,26 +138,16 @@ RUN set -eux; \
 # ============================================================================
 # Stage 2: Backend Builder
 # ----------------------------------------------------------------------------
-# 安装编译工具链编译 better-sqlite3 原生模块，安装依赖并编译 TypeScript。
+# 安装依赖并编译 TypeScript。better-sqlite3 随包带预编译二进制，不需要编译工具链。
 # 顺便校验 fixtures/kiro-cli-profile.json 的 kiroCliVersion 与 ARG 一致。
 # ============================================================================
-FROM --platform=linux/amd64 node:22-bookworm-slim AS builder
+FROM --platform=linux/amd64 node:24-bookworm-slim AS builder
 
 ARG KIRO2CLAUDE_CLI_VERSION
 
 WORKDIR /build
 
-# better-sqlite3 是原生模块，需要 python3 + g++ + make 来编译
-# 完成后清理 apt 缓存以减小镜像层大小
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      python3 \
-      make \
-      g++ \
-      ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-
-# 安装 pnpm（Node 22 镜像自带 npm；锁定与 package.json `packageManager` 同版本
+# 安装 pnpm（Node 24 镜像自带 npm；锁定与 package.json `packageManager` 同版本
 # 保证 lockfile 稳定，不依赖 corepack 签名校验的各种开关）
 RUN npm install -g pnpm@10.33.2
 
@@ -207,7 +197,7 @@ RUN pnpm --filter '@kiro2claude/core' deploy --prod --legacy /deploy
 # 仅包含运行所需的 node_modules + 编译产物 + kiro-cli 二进制 + fixture。
 # 不带任何编译工具链。
 # ============================================================================
-FROM --platform=linux/amd64 node:22-bookworm-slim AS runtime
+FROM --platform=linux/amd64 node:24-bookworm-slim AS runtime
 
 ARG KIRO2CLAUDE_CLI_VERSION
 # org.opencontainers.image.source 让 ghcr 自动把 package 关联到本 repo:
