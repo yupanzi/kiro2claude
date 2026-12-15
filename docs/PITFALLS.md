@@ -60,6 +60,10 @@ Kiro wire 只有消息级 `images[]`;`toolResults[].content` 塞 `{image}` 上�
 
 `stream.write()` 返 `false` = 缓冲超 highWaterMark、应等 `'drain'`,socket 健康。误判会停读循环、丢 `message_stop`、上游仍全额计费、日志错记客户端,且专咬最长最贵的响应。存活只看 `destroyed` / `writableEnded` / write 抛错;背压走 `awaitDrain`(带 `close` + 超时兜底);`disconnect_source` 区分 `client_close` / `write_failed`。真相源 `safeWrite` / `awaitDrain` 头注释。
 
+### 下游 HTTP 压缩
+
+只覆盖经 `reply.send` 的响应;SSE 不压缩。Responses 的 SSE 字节量大(「Responses 的字节量约为 Claude 的 10×」),压缩看似划算,但得在 `reply.raw` 外套 zlib 并逐事件 flush,`safeWrite` / `awaitDrain` 读到的就成了 zlib 流的状态:「write 背压不是断连」「断连计费」都要重做、重新验证,不是透明改动。请求解压的四条规则、为什么不装到根上、兼容性的唯一例外,真相源 `shared/http-compression.ts` 头注释。
+
 ### legacy thinking 文法
 
 `<thinking>` 是 prompt 诱导的文本内协议(产生式见 `legacy-thinking-decoder.ts` 头注释)。开标签只认行首:收紧成「只认响应开头」→ 模型先写句前言再开思考时,思考里起草的 `<invoke>` 被救援物化成真 tool_use(幻影执行);放宽成「任意位置」→ 正文内联提到标签就误开块、一路吞到 EOF。同族三条:① 不按标点 / 引号包裹猜是不是真标签;② 未闭合的块在 EOF 仍归 thinking;③ 文法与终态判定流式 / 非流式必须同源(空块 `<thinking></thinking>` 曾在两条路径得出不同终态)。新增 thinking 分支先把两条路径对拍。

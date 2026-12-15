@@ -14,6 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { createPostChatCompletions, getOpenAiModels } from '../openai/handlers.js';
 import { createPostResponses } from '../openai/responses/handlers.js';
 import { createApiKeyAuthHook } from '../shared/auth-hook.js';
+import { registerHttpCompression } from '../shared/http-compression.js';
 import type { ClaudeRoutesDeps } from './claude.js';
 
 /** Maximum request body size (50 MB) */
@@ -22,7 +23,7 @@ const MAX_BODY_SIZE = 50 * 1024 * 1024;
 const corsOptions = {
   origin: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key'],
+  allowedHeaders: ['Content-Type', 'Content-Encoding', 'Authorization', 'x-api-key'],
 };
 
 export async function registerOpenAiRoutes(
@@ -30,6 +31,7 @@ export async function registerOpenAiRoutes(
   deps: ClaudeRoutesDeps,
 ): Promise<void> {
   await fastify.register(fastifyCors, corsOptions);
+  await registerHttpCompression(fastify, deps.apiKey);
 
   fastify.addHook('preHandler', createApiKeyAuthHook(deps.apiKey));
 

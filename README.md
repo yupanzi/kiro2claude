@@ -79,6 +79,8 @@ docker logs -f kiro2claude   # 首次启动打出 device flow URL,浏览器完�
 | `/api/{claude,openai}/v1/*` | 同上,`usage` 不含插件扩展字段 |
 | `GET /kiro/usage` | Kiro 额度查询 |
 
+HTTP 压缩只在客户端协商时生效,覆盖 Claude / OpenAI 端点:请求体可带一层 `Content-Encoding: gzip / br / deflate / zstd`(其它 → 415 + `Accept-Encoding`);非流式响应按 `Accept-Encoding` 压缩;SSE 流式响应不压缩。不协商的请求行为不变,唯一例外见 [`docs/PITFALLS.md`](./docs/PITFALLS.md)「下游 HTTP 压缩」。
+
 ## 插件
 
 镜像内置两个插件,均默认启用;写自己的插件见 [`docs/PLUGIN-DEVELOPMENT.md`](./docs/PLUGIN-DEVELOPMENT.md)。

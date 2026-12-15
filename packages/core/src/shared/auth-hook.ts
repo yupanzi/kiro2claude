@@ -12,19 +12,30 @@ import { constantTimeEq, extractApiKey } from './auth.js';
 import { authenticationError } from './errors.js';
 import { getLogger } from './logger.js';
 
-/** Build a preHandler that checks the incoming request's API key in constant time. */
+/**
+ * Check the request's API key in constant time. On failure the 401 has already
+ * been sent and `false` is returned; the caller must stop processing.
+ */
+export function authenticate(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  apiKey: string,
+): boolean {
+  const key = extractApiKey(request);
+  if (key && constantTimeEq(key, apiKey)) return true;
+
+  getLogger().warn({
+    msg: 'authentication failed',
+    has_key: !!key,
+    source: key ? 'invalid_key' : 'missing_key',
+  });
+  reply.status(401).send(authenticationError());
+  return false;
+}
+
+/** Build a preHandler that rejects requests without a valid API key. */
 export function createApiKeyAuthHook(apiKey: string) {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const key = extractApiKey(request);
-    if (key && constantTimeEq(key, apiKey)) {
-      return; // Authenticated
-    }
-
-    getLogger().warn({
-      msg: 'authentication failed',
-      has_key: !!key,
-      source: key ? 'invalid_key' : 'missing_key',
-    });
-    reply.status(401).send(authenticationError());
+    authenticate(request, reply, apiKey);
   };
 }

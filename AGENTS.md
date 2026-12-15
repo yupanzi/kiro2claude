@@ -30,7 +30,7 @@ packages/core/src/
 │                       /api/{claude,openai}/v1 = 去泄漏镜像(preHandler 打 stripPluginUsage 标记)
 ├── token.ts            count_tokens 本地估算 + 远程回退
 ├── model/config.ts     Config 契约 + loader;env 名 / 默认值 / 校验在 model/schemas/config-schema.ts
-├── shared/             横切层(鉴权 / wire-format errors / logger / paths / reqId-ALS)
+├── shared/             横切层(鉴权 / wire-format errors / logger / paths / reqId-ALS / 下游 HTTP 压缩)
 ├── plugin-host/        插件契约实现:hook-bus / usage-finish-event / capability-registry / loader(keyword 扫描 + 拓扑排序)
 ├── routes/             HTTP 装配层:claude / openai / kiro / health 四组路由
 ├── kiro/               上游适配层(token-manager / client-profile / provider / retry-executor / parser);
@@ -79,6 +79,7 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 | 上游「说完了」还是「说到一半」 | `metadataEvent` 出现过 = 唯一信号(`kiro/model/events/base.ts`);**别用它的 `stopReason`** |
 | 流里有没有真实内容 / tool_use 没发完 | `computeHasContent`(`claude/stream.ts`);`StreamContext.hasIncompleteToolUse()`,别退回 `stop_reason === 'tool_use'` |
 | 孤儿 tool_use | `synthesizeMissingToolResults`(`claude/converter.ts`)补 isError tool_result,不删 tool_use |
+| 下游 HTTP 压缩(请求体解压 / 响应协商压缩) | `shared/http-compression.ts` 头注释;装配在 `routes/claude.ts`、`routes/openai.ts` 各自的作用域 |
 | `/api/*` 怎么剥 plugin 扩展 | `index.ts` 打 `stripPluginUsage` + `resolvePluginUsageExtensions`(`claude/stream.ts`,两协议共用) |
 | 链路里仍不能保证的 | README「已知限制」;别拿全绿单测当链路无损的证据 |
 | kiro-cli 重试 / web_search 执行位置 / 工具与图片 wire / InputValidationError 排查 | PITFALLS「上游与客户端的实测事实」 |
@@ -163,6 +164,7 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 - **截断 tool_use 必须阻止残缺调用到达客户端**:`pendingToolCalls` 收到 `isComplete` 才上 wire;参数解不出 JSON 即协议错误,**绝不回退 `{}`**;`isComplete` 必须是 boolean;Responses 映射 `incomplete`,不可改 `completed`。守卫 `test/claude/truncated-tool-use.test.ts` + `transport-integrity.test.ts`
 - **断连计费**:默认 drain 全额计费;`KIRO2CLAUDE_ABORT_UPSTREAM_ON_DISCONNECT` 省 credit 但 `metering_lost` 恒真
 - **write 背压不是断连**:`write()` 返 false 只是等 `'drain'`;存活只看 `destroyed` / `writableEnded` / 抛错;`disconnect_source` 别退回单一布尔。守卫 `test/claude/backpressure.test.ts` + `test/static/sse-backpressure-contract.test.ts`
+- **下游 HTTP 压缩**:SSE 不压(套 zlib 会骗过 `safeWrite` / `awaitDrain`);只装在核心路由的作用域,别提到根上(波及插件);请求解压必须先鉴权、只收一层 coding、以 bodyLimit 封顶,别换回插件的 decompress。红线在 `shared/http-compression.ts` 头注释。守卫 `test/shared/http-compression.test.ts`
 - **legacy thinking 文法**:开标签只认「行首」;文法与终态判定流式 / 非流式必须同源。守卫 `test/claude/legacy-thinking-{decoder,nonstream}.test.ts`
 - **原生 reasoning 的空帧**:锁 native 模式,但不打断已开的 thinking 块、不 flush 救援检测器。见 `processReasoningContent` 头注释
 - **上游杀卡住的流**:判别子是 token/s 不是总时长;网关无治本手段,缓解 `armDrainGrace`

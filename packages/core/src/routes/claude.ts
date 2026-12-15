@@ -16,6 +16,7 @@ import { countTokens, createPostMessages, getModels } from '../claude/handlers.j
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { createApiKeyAuthHook } from '../shared/auth-hook.js';
+import { registerHttpCompression } from '../shared/http-compression.js';
 
 /** Maximum request body size (50 MB) */
 export const MAX_BODY_SIZE = 50 * 1024 * 1024;
@@ -26,6 +27,7 @@ const corsOptions = {
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: [
     'Content-Type',
+    'Content-Encoding',
     'Authorization',
     'x-api-key',
     'anthropic-version',
@@ -63,6 +65,7 @@ export async function registerClaudeRoutes(
   deps: ClaudeRoutesDeps,
 ): Promise<void> {
   await fastify.register(fastifyCors, corsOptions);
+  await registerHttpCompression(fastify, deps.apiKey);
 
   fastify.addHook('preHandler', createApiKeyAuthHook(deps.apiKey));
 
