@@ -1,3 +1,10 @@
+# [1.14.0](https://github.com/yupanzi/kiro2claude/compare/v1.13.0...v1.14.0) (2026-12-15)
+
+
+### Features
+
+* **core:** 下游 HTTP 透明压缩 ([c799067](https://github.com/yupanzi/kiro2claude/commit/c799067496fd43525a0c0bcc439cbeee2d75102d))
+
 # [1.13.0](https://github.com/yupanzi/kiro2claude/compare/v1.12.0...v1.13.0) (2026-10-25)
 
 
