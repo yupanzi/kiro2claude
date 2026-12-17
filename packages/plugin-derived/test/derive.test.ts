@@ -853,6 +853,47 @@ describe('deriveKiroUsage — upstream cost floor', () => {
 });
 
 // ============================================================================
+// amazon-ergo: same inversion as GPT, its own rates (calibrated 2026-12-17)
+// ============================================================================
+
+describe('deriveKiroUsage — amazon-ergo', () => {
+  // [inputTokensTotal, credits],单词级输出
+  const cold: Array<[number, number]> = [
+    [19_426, 0.6095],
+    [66_030, 2.072098],
+    [159_143, 4.99019],
+  ];
+  const resent: Array<[number, number]> = [
+    [66_011, 0.064034],
+    [159_136, 0.152002],
+  ];
+
+  it.each(cold)('cold %d tokens derives (almost) no cache', (total, credits) => {
+    const out = deriveKiroUsage('amazon-ergo', total, 1, credits);
+    expect(out.derived.derivedStatus).toBe('credit_anchored');
+    expect(out.cacheReadInputTokens / total).toBeLessThan(0.005);
+  });
+
+  it.each(resent)('same-conversation resend of %d tokens derives a full hit', (total, credits) => {
+    const out = deriveKiroUsage('amazon-ergo', total, 1, credits);
+    expect(out.cacheReadInputTokens / total).toBeGreaterThan(0.99);
+  });
+
+  it('output is priced at 3× input: a long cold answer still derives no cache', () => {
+    // prompt 6892、输出 10347(64K 输出上限那一点同一比例)
+    const out = deriveKiroUsage('amazon-ergo', 17_239, 10_347, 1.18723);
+    expect(out.cacheReadInputTokens).toBeLessThan(100);
+  });
+
+  it('cost is anchored to credits and the identity holds', () => {
+    const out = deriveKiroUsage('amazon-ergo', 66_011, 500, 0.2);
+    expect(out.derived.claudeEquivalentCostUsd).toBeCloseTo(0.2 * 0.04, 12);
+    expect(out.cacheCreationInputTokens).toBe(0);
+    expect(out.inputTokens + out.cacheReadInputTokens).toBe(66_011);
+  });
+});
+
+// ============================================================================
 // Protocol identity invariant
 // ============================================================================
 
@@ -864,6 +905,7 @@ describe('deriveKiroUsage — Anthropic protocol identity', () => {
     ['below_threshold', 'claude-opus-4-6', 100, 5, 0.001],
     ['unknown_model', 'mistral-large', 5000, 100, 0.05],
     ['gpt_credit_anchored', 'gpt-5.6-sol', 3596, 1, 0.02873918],
+    ['credit_anchored', 'amazon-ergo', 66_011, 1, 0.064034],
   ];
 
   for (const [label, model, tIn, tOut, credits] of fixtures) {

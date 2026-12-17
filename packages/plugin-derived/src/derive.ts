@@ -289,8 +289,10 @@ export type DerivedStatus =
   | 'below_threshold'
   | 'ok_derived'
   // GPT-5.6 分支(sol/terra/luna 及 Codex 别名):成本锚定 credits,缓存由 credits 反演;
-  // 下游可能已依赖这个取值,勿改名。含义见 `gptCacheDerivedBreakdown` 头注释。
-  | 'gpt_credit_anchored';
+  // 下游可能已依赖这个取值,勿改名。含义见 `creditAnchoredBreakdown` 头注释。
+  | 'gpt_credit_anchored'
+  // amazon-ergo:算法同上,系数不同(`ERGO_RATES`)。
+  | 'credit_anchored';
 
 /** Metadata sub-object attached as `usage.kiro_derived` on responses. */
 export interface KiroDerivedMetadata {
@@ -507,7 +509,48 @@ const GPT_RATE_MULTIPLIER = { sol: 4.4, terra: 2.2, luna: 0.6 } as const;
 const GPT_LONG_CONTEXT: LongContextTier = { thresholdTokens: 272_000, factor: 2 };
 
 /**
- * GPT-5.6 系列:由 credits 反演缓存命中,成本仍锚定 credits×0.04。
+ * amazon-ergo 的 credit 公式(2026-12-17 直打标定),与 GPT 同构:
+ *
+ *     credits = ERGO_K_IN · (未命中 + ERGO_CACHE_READ_RATIO · 命中) + ERGO_K_OUT · 输出
+ *
+ * - 冷请求 19.4K / 66.0K / 159.1K token 三点共线,两段斜率 3.138e-5 / 3.134e-5;
+ * - 同 conversationId 重发 66.0K / 159.1K 的斜率是冷价的 0.0301;换会话不命中;
+ * - 10.3K 与 64K 输出(含不展示的推理)两点,输出 / 输入都是 2.995。
+ * 没有观测到长 prompt 加价(冷请求到 159K 仍在线上);更长的没测。
+ */
+const ERGO_K_IN = 3.135e-5;
+const ERGO_K_OUT = 9.39e-5;
+const ERGO_CACHE_READ_RATIO = 0.0301;
+
+/** credits 反演用的计价:credit / token(已含倍率)。 */
+interface CreditRates {
+  kIn: number;
+  kOut: number;
+  cacheReadRatio: number;
+  longContext?: LongContextTier;
+  status: DerivedStatus;
+}
+
+const ERGO_RATES: CreditRates = {
+  kIn: ERGO_K_IN,
+  kOut: ERGO_K_OUT,
+  cacheReadRatio: ERGO_CACHE_READ_RATIO,
+  status: 'credit_anchored',
+};
+
+function gptRates(variant: keyof typeof GPT_RATE_MULTIPLIER): CreditRates {
+  const mult = GPT_RATE_MULTIPLIER[variant];
+  return {
+    kIn: GPT_K_IN * mult,
+    kOut: GPT_K_OUT * mult,
+    cacheReadRatio: GPT_CACHE_READ_RATIO,
+    longContext: GPT_LONG_CONTEXT,
+    status: 'gpt_credit_anchored',
+  };
+}
+
+/**
+ * GPT-5.6 系列与 amazon-ergo:由 credits 反演缓存命中,成本仍锚定 credits×0.04。下面以 GPT 的系数说明。
  *
  * 已知 T = `kiro.inputTokens`(含输出)、v = 可见输出估计、credits;未知命中 C 与隐藏推理 h。
  * 按 h = 0 解:
@@ -527,8 +570,8 @@ const GPT_LONG_CONTEXT: LongContextTier = { thresholdTokens: 272_000, factor: 2 
  * ⚠ 绝不要给 GPT 填 `CLAUDE_PRICE_USD_PER_TOK`:Claude 的 k_in / 缓存比例与 GPT 不同,走标准
  * 反演会把 GPT 的 credits 拆错。`gptVariant` 在价格表查询前分流正是这道防线。
  */
-function gptCacheDerivedBreakdown(
-  variant: keyof typeof GPT_RATE_MULTIPLIER,
+function creditAnchoredBreakdown(
+  rates: CreditRates,
   inputTokensTotal: number,
   outputTokens: number,
   credits: number,
@@ -536,10 +579,11 @@ function gptCacheDerivedBreakdown(
   const total = Math.max(0, inputTokensTotal);
   const visibleOut = clamp(outputTokens, 0, total);
   const promptTokens = total - visibleOut;
-  const mult = GPT_RATE_MULTIPLIER[variant] * tierFactor(GPT_LONG_CONTEXT, promptTokens);
+  const tier = tierFactor(rates.longContext, promptTokens);
+  const kIn = rates.kIn * tier;
   const raw =
-    (GPT_K_IN * promptTokens + GPT_K_OUT * visibleOut - credits / mult) /
-    ((1 - GPT_CACHE_READ_RATIO) * GPT_K_IN);
+    (kIn * promptTokens + rates.kOut * tier * visibleOut - credits) /
+    ((1 - rates.cacheReadRatio) * kIn);
   const cacheRead = clamp(Math.round(raw), 0, promptTokens);
 
   const anchoredUsd = credits * KIRO_OVERAGE_RATE;
@@ -556,7 +600,7 @@ function gptCacheDerivedBreakdown(
       claudeEquivalentCostUsd: anchoredUsd,
       finalCostUsd: finalUsd,
       costMultiplier: _multiplier,
-      derivedStatus: 'gpt_credit_anchored',
+      derivedStatus: rates.status,
       floorApplied,
     },
   };
@@ -575,12 +619,15 @@ export function deriveKiroUsage(
   const normalizedModel = normalizeModelId(model);
 
   // GPT-5.6 系列:专属反演分支。必须在价格表查询**之前**分流——GPT 的计价与缓存比例
-  // 与 Claude 不同(见 `gptCacheDerivedBreakdown`),也为拦住"误填 GPT 价格表"导致的误拆。
+  // 与 Claude 不同(见 `creditAnchoredBreakdown`),也为拦住"误填 GPT 价格表"导致的误拆。
   // 判别用**原始** model(与 mapModel 对齐,兼容 provider 前缀 / 空格);normalizeModelId
   // 只服务下面的价格表 key。
   const variant = gptVariant(model);
   if (variant) {
-    return gptCacheDerivedBreakdown(variant, inputTokensTotal, outputTokens, credits);
+    return creditAnchoredBreakdown(gptRates(variant), inputTokensTotal, outputTokens, credits);
+  }
+  if (normalizedModel === 'amazon-ergo') {
+    return creditAnchoredBreakdown(ERGO_RATES, inputTokensTotal, outputTokens, credits);
   }
 
   const cp = CLAUDE_PRICE_USD_PER_TOK.get(normalizedModel);
