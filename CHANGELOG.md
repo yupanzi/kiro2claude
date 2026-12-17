@@ -1,3 +1,10 @@
+## [1.15.1](https://github.com/yupanzi/kiro2claude/compare/v1.15.0...v1.15.1) (2026-12-17)
+
+
+### Performance Improvements
+
+* **core:** 流式响应期间不再占着请求体 ([8e6506e](https://github.com/yupanzi/kiro2claude/commit/8e6506ef0e77f42fe3ca8df297193677e457ce59))
+
 # [1.15.0](https://github.com/yupanzi/kiro2claude/compare/v1.14.0...v1.15.0) (2026-12-17)
 
 
