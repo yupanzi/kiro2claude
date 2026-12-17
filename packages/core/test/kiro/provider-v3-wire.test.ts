@@ -56,7 +56,12 @@ function makeProvider(
       }
       const reply = replies[sent.length];
       sent.push(call);
-      return { status: reply?.status ?? 200, headers: {}, data: Buffer.from(reply?.data ?? '') };
+      return {
+        status: reply?.status ?? 200,
+        headers: {},
+        data: Buffer.from(reply?.data ?? ''),
+        config: {},
+      };
     },
   );
   return { provider, sent, featureCalls, tokenManager };

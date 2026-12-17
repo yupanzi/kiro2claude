@@ -221,6 +221,9 @@ export class RetryExecutor {
           status,
           duration_ms: Date.now() - attemptStart,
         });
+        // axios 把请求体留在 config 上,响应流开着就一直占内存(500 万字符的请求约 10 MB);
+        // 字节已经交给 socket,放掉不影响发送。
+        response.config.data = undefined;
         return response;
       }
 

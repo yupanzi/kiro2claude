@@ -51,7 +51,7 @@ function makeExecutor(statuses: number[], bodies: string[] = []) {
       const status = statuses[i] ?? 200;
       const data = bodies[i] ?? '';
       i++;
-      return { status, headers: {}, data };
+      return { status, headers: {}, data, config: {} };
     }),
   } as unknown as AxiosInstance;
 
