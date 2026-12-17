@@ -1,3 +1,11 @@
+# [1.15.0](https://github.com/yupanzi/kiro2claude/compare/v1.14.0...v1.15.0) (2026-12-17)
+
+
+### Features
+
+* **core:** 对齐 kiro-cli 3.11.1,支持 amazon-ergo ([69dadab](https://github.com/yupanzi/kiro2claude/commit/69dadabf3514c07be0e04ba8f759589baf3b4d42))
+* **plugin-derived:** 反演 amazon-ergo 的缓存命中 ([07a4f93](https://github.com/yupanzi/kiro2claude/commit/07a4f939dbad4dbcc8ac519f395dcb88fd06583e))
+
 # [1.14.0](https://github.com/yupanzi/kiro2claude/compare/v1.13.0...v1.14.0) (2026-12-15)
 
 
