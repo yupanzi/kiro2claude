@@ -255,7 +255,7 @@ describe('网关自伤的截断不算上游故障', () => {
 describe('非流式路径：截断终态必须与流式同源', () => {
   const MODEL = 'claude-opus-4-6';
   const reduce = (frames: Buffer[]) =>
-    reduceKiroResponse(Buffer.concat(frames), MODEL, false, new Map(), undefined);
+    reduceKiroResponse({ body: Buffer.concat(frames) }, MODEL, false, new Map(), undefined);
 
   /**
    * ★ 本组的两条是 2026-09 review 抓到的分叉:守卫曾写成 `toolUses.length > 0`,

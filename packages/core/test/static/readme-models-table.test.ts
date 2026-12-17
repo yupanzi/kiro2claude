@@ -72,7 +72,7 @@ describe('README「支持的模型」↔ 运行时', () => {
 
   it('每个 Claude 模型都有 -thinking 变体(README 的说法)', () => {
     const all = new Set(MODELS.map(({ id }) => id));
-    for (const id of baseIds.filter((id) => !isGptModelId(id))) {
+    for (const id of baseIds.filter((id) => id.startsWith('claude-'))) {
       expect(all.has(`${id}-thinking`), id).toBe(true);
     }
   });

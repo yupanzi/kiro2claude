@@ -136,7 +136,12 @@ describe.each(endpoints)('$name transport integrity', ({ name, url, input }) => 
     ];
     // Fully buffered reduction must freeze its content too, even though its
     // HTTP adapter already hides the reduced prefix behind an error response.
-    const reduced = reduceKiroResponse(Buffer.concat(frames), 'claude-opus-4-6', false, new Map());
+    const reduced = reduceKiroResponse(
+      { body: Buffer.concat(frames) },
+      'claude-opus-4-6',
+      false,
+      new Map(),
+    );
     expect(reduced.textContent).toBe('valid prefix');
     expect(reduced.reasoningText).toBe('');
     expect(reduced.toolUses).toEqual([]);

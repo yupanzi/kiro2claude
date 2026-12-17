@@ -35,7 +35,7 @@ const LEAKED_READ = [
 // completion marker; the grammar under test is orthogonal to clean-EOF handling.
 function reduce(frames: Buffer[], options: { thinkingEnabled?: boolean; rescue?: boolean } = {}) {
   return reduceKiroResponse(
-    Buffer.concat([...frames, buildMetadataFrame()]),
+    { body: Buffer.concat([...frames, buildMetadataFrame()]) },
     MODEL,
     options.thinkingEnabled ?? true,
     new Map(),

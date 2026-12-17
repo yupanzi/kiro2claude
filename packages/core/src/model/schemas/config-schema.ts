@@ -34,7 +34,7 @@ import type { Config } from '../config.js';
  * 模块单例初值、`index.ts` 判断「是否被覆盖」的基准,三者必须是同一个数。此前 schema
  * 与 converter 各写一份字面量,只改其一就会让启动告警要么恒响、要么永久静默。
  */
-export const DEFAULT_GPT_CONTEXT_WINDOW = 922_000;
+export const DEFAULT_GPT_CONTEXT_WINDOW = 986_000;
 
 // ============================================================================
 // Field-level parsers

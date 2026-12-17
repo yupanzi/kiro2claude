@@ -236,7 +236,7 @@ describe('getUsageLimits Smithy wire format', () => {
     vi.mocked(axios.create).mockReset();
   });
 
-  it('sends POST /?isEmailRequired=true with aws-sdk-rust UA (no profileArn)', async () => {
+  it('sends POST /?origin&isEmailRequired with aws-sdk-rust UA (no profileArn)', async () => {
     const captured: CapturedCall[] = [];
     vi.mocked(axios.create).mockReturnValue(
       makeFakeAxios({ status: 200, data: { usageBreakdownList: [] } }, captured),
@@ -264,8 +264,9 @@ describe('getUsageLimits Smithy wire format', () => {
     // 无 profileArn 时 query string 里也不应出现
     expect(parsed.searchParams.has('profileArn')).toBe(false);
 
-    // Body 和 query string 双写 isEmailRequired
-    expect(body).toEqual({ isEmailRequired: true });
+    // Body 和 query string 双写
+    expect(parsed.searchParams.get('origin')).toBe('KIRO_CLI');
+    expect(body).toEqual({ origin: 'KIRO_CLI', isEmailRequired: true });
 
     // kiro-cli 仿真路径的 UA 必须以 aws-sdk-rust 开头，而且 `{os}` 占位符已被替换
     expect(headers['user-agent']).toMatch(/^aws-sdk-rust\//);
@@ -298,16 +299,18 @@ describe('getUsageLimits Smithy wire format', () => {
     expect(captured).toHaveLength(1);
     const { url, body } = captured[0];
 
-    // 双写：query string 和 body 里都有 profileArn + isEmailRequired
+    // 双写、同序(`kiro-cli whoami` 抓包):profileArn, origin, isEmailRequired
     const parsed = new URL(url);
+    expect([...parsed.searchParams.keys()]).toEqual(['profileArn', 'origin', 'isEmailRequired']);
     expect(parsed.searchParams.get('profileArn')).toBe(
       'arn:aws:codewhisperer:us-east-1:123:profile/ABC',
     );
     expect(parsed.searchParams.get('isEmailRequired')).toBe('true');
 
     expect(body).toEqual({
-      isEmailRequired: true,
       profileArn: 'arn:aws:codewhisperer:us-east-1:123:profile/ABC',
+      origin: 'KIRO_CLI',
+      isEmailRequired: true,
     });
   });
 });

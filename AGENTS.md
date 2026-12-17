@@ -4,7 +4,7 @@
 
 ## 项目一句话
 
-把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude 全系 + GPT-5.6(Sol / Terra / Luna)走**完全相同**的上游,两个协议端点都可用。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 24.22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
+把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude 全系 + GPT-5.6(Sol / Terra / Luna)+ amazon-ergo 走**完全相同**的上游,两个协议端点都可用。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 24.22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
 
 ## Monorepo 边界
 
@@ -34,6 +34,8 @@ packages/core/src/
 ├── plugin-host/        插件契约实现:hook-bus / usage-finish-event / capability-registry / loader(keyword 扫描 + 拓扑排序)
 ├── routes/             HTTP 装配层:claude / openai / kiro / health 四组路由
 ├── kiro/               上游适配层(token-manager / client-profile / provider / retry-executor / parser);
+│                       feature-config(账号开关 → 走 GAR 还是 CreateResponse)、create-response/(GAR body ↔
+│                       `/v1/responses` 互转)、operation-request(每个上游操作的 URL / 头 / 重试头)、wire-order(头与 body 键的先后);
 │                       GetUsageLimits 由 index.ts 适配成 'usage-limits' capability
 └── claude/             下游兼容层
     ├── converter.ts          Claude→Kiro 请求(system 折叠、当前轮、thinking / effort 字段)
@@ -72,8 +74,9 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 | 身份覆写 | `IDENTITY_OVERRIDE_DIRECTIVE` + `KIRO2CLAUDE_IDENTITY_OVERRIDE`(默认关,原因见该常量头注释) |
 | 网关往对话里塞了哪些文本 | `converter.ts` 文件头导出常量 + `prependImageLegend` / `imagePlaceholder`;system 前缀与中途插入见踩坑「注入文本」 |
 | 上游 status → 下游 status / 容量不足 / 额度耗尽 | `classifyErrorBody` + `matchQuotaExhausted` + `MODEL_CAPACITY_REASONS`(`kiro/provider-error.ts`)→ `classifyProviderError`(`claude/error-mapper.ts`);`/kiro/usage` 见 `translateUsageError`(`routes/kiro.ts`) |
-| 上游 wire(kiro-cli V3 / KAS)/ fixture 升版本 | `fixtures/kiro-cli-profile.json`(`kas` / `shell` 两个身份)+ `kiro/client-profile.ts`;抓包 `scripts/capture-kiro-cli.sh` → commit `fixtures/`;版本号由 `.releaserc.json` 从 fixture 派生 |
-| 重试头 | `applyRetryHeaders`(`kiro/retry-executor.ts`)唯一 owner;见 PITFALLS「重试头」;守卫 `test/kiro/retry-headers.test.ts` |
+| 上游 wire(kiro-cli V3 / KAS)/ fixture 升版本 | `fixtures/kiro-cli-profile.json`(按上游操作存静态头与头序)+ `kiro/client-profile.ts`;抓包 `scripts/capture-kiro-cli.sh` → commit `fixtures/`;版本号由 `.releaserc.json` 从 fixture 派生 |
+| 对话走哪条上游 API / 主会话模式 | `kiro/feature-config.ts` 头注释;转换在 `kiro/create-response/`,`claude/` 不感知 |
+| 重试头 | 格式 `applyRetryHeaders`(`kiro/retry-executor.ts`)唯一 owner,各操作带哪几个 `RETRY_HEADERS`(`kiro/operation-request.ts`);见 PITFALLS「重试头」;守卫 `test/kiro/{retry-headers,wire-order}.test.ts` |
 | plugin 注入 `usage` / `kiro.*` meta 键 | `event.addExtension` / `overrideStandardField`;meta 键 = `buildKiroUsageFinishEvent` + `plugin-api/src/types.ts` `getMeta` + PLUGIN-DEVELOPMENT「Meta 键」,**加键同改三处**,守卫 `test/static/usage-meta-contract.test.ts` |
 | 上游已扣费但没记账 | `isMeteringLost`(`claude/stream.ts`),估规模前读其头注释的口径偏差 |
 | 上游「说完了」还是「说到一半」 | `metadataEvent` 出现过 = 唯一信号(`kiro/model/events/base.ts`);**别用它的 `stopReason`** |
@@ -150,7 +153,7 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 
 ### 请求转换 · 工具(Claude→Kiro)
 
-- **上游 wire 只有 kiro-cli V3(KAS)一套**:target / UA / 头 / body 全取 profile 的 `kas` 身份(GetUsageLimits 走 `shell`),身份是 kiro-cli 交互会话(`origin: KIRO_CLI` 不是 V2 遗留);唯一有意偏离是 system 折叠;别把 V2 的 envState / messageId / REST 路径加回来。守卫 `test/static/kiro-wire-v3.test.ts` + `test/kiro/provider-v3-wire.test.ts`;见 PITFALLS「kiro-cli V3(KAS)的 wire」
+- **上游 wire 只有 kiro-cli V3(KAS)一套**:路径 / UA / 头(含先后与大小写)取 profile 里该操作的抓包,对话按账号开关走 GAR 或 CreateResponse,身份是 kiro-cli 交互会话(`origin: KIRO_CLI` 不是 V2 遗留);有意的偏离(system 折叠、optout 等)列在 PITFALLS,别顺手「修」掉;别把 V2 的 envState / messageId / REST 路径加回来。守卫 `test/static/kiro-wire-v3.test.ts` + `test/kiro/{provider-v3-wire,wire-order,feature-config}.test.ts` + `test/kiro/create-response/`;见 PITFALLS「kiro-cli V3(KAS)的 wire」
 - **注入文本**:system 没有 wire 通道,`buildSystemPrefix` → `foldSystemIntoFirstUserMessage` 在 Kiro 消息层拼进首条 user;不造任何 assistant 轮次;中途 `role:system` 只走 `foldSystemMessages`;其它 role 400;OpenAI 侧只提升开头的 system / developer。守卫 `test/static/no-fabricated-turns.test.ts` + `converter.test.ts` system 折叠组
 - **core 不发 cachePoint**:Kiro 静默忽略 `cache_control`,`convertTools` 只输出 `{toolSpecification}`
 - **convertTools 剥 tool-search marker**:无 `input_schema` 的 marker 上送会 400,`isToolSearchTool()` 丢掉、忽略 `defer_loading`
@@ -176,14 +179,15 @@ openai/                 OpenAI 兼容层:语义核心复用 claude,只做协议�
 - **GPT 完全相同上游**:唯一差异 `modelId` 与按模型 schema 的 `additionalModelRequestFields`;`processReasoningContent` 把「见过原生帧」与「有内容可 surface」分开记,合并即错
 - **GPT context window 随上游漂移**:`input_tokens` = 上游百分比 × `getContextWindowSize()`,上游改窗口只缩放不报错;分母错了直通计费(低报 → Codex 越过 272K 双倍线,高报 → 提前压缩)。默认 `DEFAULT_GPT_CONTEXT_WINDOW`,未放开的账号设 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW=272000`。守卫 `test/claude/reasoning-native.test.ts`
 - **OpenAI prompt_tokens**:是输入总量,`openai/` usage 直读 reducer 原始 token、绕过 `buildClaudeUsagePayload`;插件覆写只取 cache_read → `cached_tokens`,别套 `input_tokens` 覆写
+- **amazon-ergo**:只收文本(图片换成占位文本)、推理常开、明文摘要与签名帧分流;规则与计价见 PITFALLS「支持哪些模型」。守卫 `test/claude/ergo.test.ts`
 - **Codex 只说 Responses**:编码器红线在 `openai/responses/response-stream.ts` 头注释,改前先跑真实 Codex(`tools/codex/`)
 - **Codex code mode**:工具在 `input[0]` 的 `additional_tools`,判别只看字段在不在;namespace 展开与 `namespace` 写回见 `expandNamespaces` 头注释;`agent_message` 三类必转(`convertAgentMessage`);freeform 流式须缓冲到 block 结束。守卫 `test/openai/responses/subagent-wire.test.ts` + `test/static/freeform-tool-contract.test.ts`
 - **Messages hosted WebSearch**:`websearch.ts` 保留协议与失败语义,同名普通 function 不能被劫持。守卫 `test/claude/websearch-transport.test.ts`
 - **Codex 侧无法用 web search**:要支持是新功能,不是转发能解决的
-- **thinking / effort 的 wire 规则**:只有 adaptive 语义(`enabled` 归一、`budget_tokens` 丢弃、`between_tools` 归一成 disabled);effort 只看 `output_config.effort`、只发在顶层 `additionalModelRequestFields`;常开模型(`MODELS_THINKING_ALWAYS_ON`)的 `disabled` → adaptive + low;非原生模型不做 thinking 控制;走原生 reasoning 时响应侧 `<thinking>` 扫描禁用(legacy 解码器只对非原生模型保留),请求侧对任何模型都不注入 thinking 提示词前缀;history thinking 只走 `reasoningContent`,带签名才发、无签名丢弃、禁止拼 `<thinking>` 文本;顶层 `systemPrompt` 上游拒收。守卫 `test/static/no-thinking-tag-stitching.test.ts` + `test/claude/converter-reasoning-content.test.ts` + `test/kiro/retry-executor-thinking-signature.test.ts`;见 PITFALLS「原生 reasoning / effort / system 的 wire 真相」
-- **会话身份映射到 kiro-cli / 推理往返**:每请求随机 id = GPT 每轮冷价(Claude 缓存按内容);按 KAS 形态映射:会话一个 `sess_` id、用户轮次一个 agentContinuationId、subagent(Codex `thread-id` ≠ key、Claude Code `x-claude-code-agent-id`)= 独立会话 + `rootConversationId` 指父 + 子 agent 的 `agentMode`;Codex `<subagent_notification>` 只在 Responses 适配层并入工具结果;GPT 推理不展示、经信封回传、绑定 modelId,网关不存状态。守卫 `test/claude/converter-conversation-identity.test.ts` + `test/openai/responses/{reasoning-roundtrip,subagent-notification}.test.ts` + `test/claude/opaque-gpt-reasoning.test.ts`;复跑 `test/manual/session-{isolation,concurrency}-live.mjs`
+- **thinking / effort 的 wire 规则**:只有 adaptive 语义(`enabled` 归一、`budget_tokens` 丢弃、`between_tools` 归一成 disabled);effort 只看 `output_config.effort`、只发在顶层 `additionalModelRequestFields`;常开模型(`MODELS_THINKING_ALWAYS_ON`)只发 effort、不发 `thinking.type`,`disabled` → effort low;其它 Claude 关思考时 effort 照发、封顶 high;非原生模型不做 thinking 控制;走原生 reasoning 时响应侧 `<thinking>` 扫描禁用(legacy 解码器只对非原生模型保留),请求侧对任何模型都不注入 thinking 提示词前缀;history thinking 只走 `reasoningContent`,带签名才发、无签名丢弃、禁止拼 `<thinking>` 文本;顶层 `systemPrompt` 上游拒收。守卫 `test/static/no-thinking-tag-stitching.test.ts` + `test/claude/converter-reasoning-content.test.ts` + `test/kiro/retry-executor-thinking-signature.test.ts`;见 PITFALLS「原生 reasoning / effort / system 的 wire 真相」
+- **会话身份映射到 kiro-cli / 推理往返**:每请求随机 id = GPT 每轮冷价(Claude 缓存按内容);按 KAS 形态映射:会话一个 `sess_` id、用户轮次一个 agentContinuationId、subagent(Codex `thread-id` ≠ key、Claude Code `x-claude-code-agent-id`)= 独立会话 + `rootConversationId` 指父 + 子 agent 的 `agentMode`;Codex `<subagent_notification>` 只在 Responses 适配层并入工具结果;GPT 推理不展示、经信封回传、绑定 modelId,网关不存状态;Messages 的 `redacted_thinking` 只在带工具调用的消息上下发(否则 `claude -p` 的 result 变空串)。守卫 `test/claude/converter-conversation-identity.test.ts` + `test/openai/responses/{reasoning-roundtrip,subagent-notification}.test.ts` + `test/claude/opaque-gpt-reasoning.test.ts`;复跑 `test/manual/session-{isolation,concurrency}-live.mjs`
 - **derived 反演用 Kiro 的计价,不是 Anthropic 标价**:偏离倍率线的模型进 `KIRO_BILLING`、按 prompt 长度分档的进 `LONG_CONTEXT_TIER`(`plugin-derived/src/derive.ts`);未命中溢价只乘 prompt,`kiro.inputTokens` 含本轮输出;漏填价格表只会静默 `unknown_model`,守卫 `test/static/derived-price-coverage.test.ts`;新模型先跑 `test/manual/claude-rate-probe.ts` 标定
-- **GPT credit 锚定与缓存反演**:成本锚定 `credits×0.04`;缓存按 GPT 自己的公式反演(0.1× 缓存价、按 conversationId 命中、超 272K 整单 ×2 即 `GPT_LONG_CONTEXT`),误差在可见输出估算;**绝不给 GPT 填 `CLAUDE_PRICE_USD_PER_TOK`**;常数在 `gptCacheDerivedBreakdown` 头注释
+- **GPT credit 锚定与缓存反演**:成本锚定 `credits×0.04`;缓存按 GPT 自己的公式反演(0.1× 缓存价、按 conversationId 命中、超 272K 整单 ×2 即 `GPT_LONG_CONTEXT`),误差在可见输出估算;**绝不给 GPT 填 `CLAUDE_PRICE_USD_PER_TOK`**;常数在 `creditAnchoredBreakdown` 头注释
 
 ### 错误流转 · 容量事件诊断
 

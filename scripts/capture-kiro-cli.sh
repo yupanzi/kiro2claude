@@ -5,19 +5,24 @@
 # 来模拟与 kiro-cli 完全一致的请求形态。
 #
 # 网关对齐的是 kiro-cli **V3**(`chat --v3`):对话、工具、subagent 都由 KAS(kiro-cli 内嵌的
-# Node 子进程 `@kiro/agent`)发出;登录、额度查询等仍由 Rust 外壳发。fixture 因此分两个身份:
-#   - `kas`  :GenerateAssistantResponse / InvokeMCP 的头、UA、target 与 body 语义字段
-#   - `shell`:Rust 外壳的 UA(网关用它发 GetUsageLimits)
+# Node 子进程 `@kiro/agent`)发出;登录、额度查询等仍由 Rust 外壳发。fixture 按**上游操作**存,每个操作
+# 一份完整的静态头(各操作的 UA 指标位、附加头都不同,不能互相推导):
+#   - `requests.<操作>`:路径 + 静态头(含 target 与 UA 模板)+ 头的先后与大小写,网关原样使用
+#   - `kas.body`       :对话请求体的语义字段
+#   - `samples`        :脱敏后的完整请求,只供人 diff 新旧版本
 #
 # 工作原理(都指向本地明文 mock,不做 TLS MITM,也不会打到真实上游):
-#   1. 启动 Node mock:应答 KAS 启动时的预检(ListAvailableModels / GetProfile /
-#      GetFeatureConfiguration / InvokeMCP tools/list),GAR 录下后回 500 让它停下。
+#   1. 启动 Node mock:应答 KAS 启动时的预检,对话请求录下后回 500 让它停下。
 #   2. KAS:`KIRO_KAS_ENDPOINT` / `KIRO_KAS_CONTROL_PLANE_ENDPOINT` 指向 mock,在 `script` 给的伪终端
-#      里跑交互式 `kiro-cli chat --v3 "ping"`。录的是交互会话的身份:`--no-interactive` 的 origin /
-#      归因头 / UA 客户端名都不同,上游据此注入不同的系统前缀,而网关的流量是交互式 agent。
+#      里跑交互式 `kiro-cli chat --v3 "ping"`。跑**两轮**:对话走哪条 API 由上游下发的功能开关决定,
+#      第一轮 mock 不给开关(→ GenerateAssistantResponse),第二轮给开关(→ CreateResponse)。
+#      录的是交互会话的身份:`--no-interactive` 的 origin / 归因头 / UA 客户端名都不同,上游据此注入
+#      不同的系统前缀,而网关的流量是交互式 agent。
 #   3. Rust 外壳:临时把 `api.codewhisperer.service` 等 settings 指向 mock,跑
-#      `kiro-cli profile` 录它的 UA,结束即删除这些 settings。
+#      `kiro-cli whoami` 录它的 GetUsageLimits,结束即删除这些 settings。
 #   4. 把捕获结果规范化、脱敏成 profile JSON。
+#
+# settings 与会话记录写在运行者自己的 `~/.kiro`;不想碰本机的,在容器里跑(挂上凭据目录)。
 #
 # 前置条件:本机已安装并登录 kiro-cli(whoami 能通过),已安装 node(≥18)与 `script`(macOS 与
 # util-linux 自带)。
@@ -42,7 +47,7 @@ OUT_PATH="$PROJECT_ROOT/fixtures/kiro-cli-profile.json"
 PORT=18443
 KIRO2CLAUDE_CLI_BIN="${KIRO2CLAUDE_CLI_BIN:-kiro-cli}"
 
-# Rust 外壳按服务拆分的 endpoint settings key(只用于第 3 步录 shell UA)。
+# Rust 外壳按服务拆分的 endpoint settings key(只用于第 3 步录 GetUsageLimits)。
 # 未知 key 会被静默跳过，只有成功设置的记进 SET_KEYS 供 cleanup。
 ENDPOINT_KEYS=(api.codewhisperer.service api.krs.service api.cps.service)
 
@@ -61,7 +66,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '2,32p' "$0"
+      sed -n '2,39p' "$0"
       exit 0
       ;;
     *)
@@ -95,9 +100,10 @@ if ! "$KIRO2CLAUDE_CLI_BIN" whoami >/dev/null 2>&1; then
   exit 1
 fi
 
-# 交互会话认 KIRO_KAS_ENDPOINT 是在 2.34.0 上验证的(`--trust-workspace` 2.33 起才有);更老的版本
-# 若无视重定向,抓包用的 "ping" 会直连真实上游并消耗 credits。触发前校验,版本读不出也中止。
-MIN_KAS_ENDPOINT_VERSION="2.34.0"
+# 本脚本识别的是 3.11.1 起的请求形态(对话请求的键、功能开关名);更老的版本录不出完整 fixture,
+# 若还无视 KIRO_KAS_ENDPOINT 重定向,抓包用的 "ping" 会直连真实上游并消耗 credits。触发前校验,
+# 版本读不出也中止。
+MIN_KAS_ENDPOINT_VERSION="3.11.1"
 KIRO2CLAUDE_CLI_VERSION="$("$KIRO2CLAUDE_CLI_BIN" --version 2>/dev/null | awk '{print $NF}')"
 if ! node -e '
   const [v, min] = process.argv.slice(1).map((s) => s.split(".").map((n) => Number.parseInt(n, 10)));
@@ -105,7 +111,7 @@ if ! node -e '
   for (let i = 0; i < 3; i++) if (v[i] !== min[i]) process.exit(v[i] > min[i] ? 0 : 1);
 ' "$KIRO2CLAUDE_CLI_VERSION" "$MIN_KAS_ENDPOINT_VERSION"; then
   echo "错误: kiro-cli 版本 \"${KIRO2CLAUDE_CLI_VERSION:-unknown}\" 低于 $MIN_KAS_ENDPOINT_VERSION 或无法识别," >&2
-  echo "      KIRO_KAS_ENDPOINT 重定向不保证生效,继续会直连真实上游并消耗 credits。中止。" >&2
+  echo "      请求形态不在本脚本的识别范围内。中止。" >&2
   exit 1
 fi
 
@@ -157,15 +163,33 @@ cleanup() {
 cat > "$WORKDIR/server.cjs" <<'NODE_EOF'
 const http = require('http');
 const fs = require('fs');
-const path = process.env.CAPTURE_FILE;
+const { createHash } = require('crypto');
+const { CAPTURE_FILE, CAPTURE_WORKDIR } = process.env;
 const port = parseInt(process.env.CAPTURE_PORT || '18443', 10);
 const records = [];
-// 对每个 method + path + target + UA 只保留首条:KAS 与 Rust 外壳会打同名 target
-// (GetProfile / ListAvailableModels),靠 UA 区分;retry 不重复膨胀。
+// 每种请求只留首条(同名 target 会由 KAS 与 Rust 外壳分别发,靠 UA 区分;retry 不重复膨胀)
 const seen = new Set();
 
-function writeOut() {
-  fs.writeFileSync(path, JSON.stringify(records, null, 2));
+// 功能开关的 wire key 是加盐哈希,算法同 packages/core/src/kiro/feature-config.ts(两处同改)
+const flagKey = (name) =>
+  createHash('sha256').update(`kiro-feature-config-key-salt-3e9b1d7a${name}`).digest('hex');
+const CREATE_RESPONSE_FLAGS = {
+  [flagKey('create_response_api')]: 'create_response',
+  [flagKey('create_response_api_auxiliary')]: 'create_response',
+  [flagKey('vibe_to_default_v2_routing_enabled')]: true,
+};
+
+/** 当前是哪一轮:由外层脚本写在文件里,两轮共用一个 mock 进程。 */
+const round = () => fs.readFileSync(`${CAPTURE_WORKDIR}/round`, 'utf-8').trim();
+
+function parseJson(text) {
+  try { return JSON.parse(text); } catch { return {}; }
+}
+
+/** 主会话的对话请求;会话标题等旁路请求的 UA / 头 / 会话 id 形态不同,不能拿来当样本。 */
+function isMainConversation(op, body) {
+  if (op === 'CreateResponse') return body.metadata?.['kiro:agent_mode'] !== 'session-title';
+  return op === 'GenerateAssistantResponse' && body.agentMode !== 'session-title';
 }
 
 const MOCK_MODEL = {
@@ -186,39 +210,39 @@ const server = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
-    const body = Buffer.concat(chunks);
-    const target = String(req.headers['x-amz-target'] || '(none)');
-    const key = `${req.method} ${req.url.split('?')[0]} ${target} ${req.headers['user-agent'] || ''}`;
+    const bodyText = Buffer.concat(chunks).toString('utf-8');
+    const body = parseJson(bodyText);
+    const urlPath = req.url.split('?')[0];
+    const target = String(req.headers['x-amz-target'] || '');
+    const op = urlPath === '/v1/responses' ? 'CreateResponse' : target.split('.').pop();
+    const main = isMainConversation(op, body);
+    const key = `${req.method} ${urlPath} ${target} ${req.headers['user-agent'] || ''} ${main}`;
     if (!seen.has(key)) {
       seen.add(key);
-      records.push({
-        timestamp: new Date().toISOString(),
-        method: req.method,
-        url: req.url,
-        headers: req.headers,
-        bodyText: (() => { try { return body.toString('utf-8'); } catch { return null; } })(),
-        bodyLength: body.length,
-      });
-      writeOut();
+      records.push({ op, main, method: req.method, url: req.url, headers: req.headers, rawHeaders: req.rawHeaders, bodyText });
+      fs.writeFileSync(CAPTURE_FILE, JSON.stringify(records, null, 2));
     }
+    if (main) fs.writeFileSync(`${CAPTURE_WORKDIR}/done-${op}`, '');
     // 预检请求给最小合法响应,让 KAS 一路走到 GenerateAssistantResponse
-    if (target.endsWith('ListAvailableModels')) {
+    if (op === 'ListAvailableModels') {
       return reply(res, { models: [MOCK_MODEL], defaultModel: { modelId: 'auto' } });
     }
-    if (target.endsWith('GetProfile')) {
+    if (op === 'GetProfile') {
       return reply(res, {
         profile: { arn: 'arn:aws:codewhisperer:us-east-1:000000000000:profile/MOCK', profileName: 'MOCK' },
         arn: 'arn:aws:codewhisperer:us-east-1:000000000000:profile/MOCK',
         profileName: 'MOCK',
       });
     }
-    if (target.endsWith('GetFeatureConfiguration')) return reply(res, { configuration: {} });
-    if (target.endsWith('InvokeMCP')) {
-      let id = 'tools_list';
-      try { id = JSON.parse(body.toString('utf-8')).id ?? id; } catch {}
-      return reply(res, { id, jsonrpc: '2.0', result: { tools: [] } });
+    if (op === 'GetFeatureConfiguration') {
+      return reply(res, { configuration: round() === 'CreateResponse' ? CREATE_RESPONSE_FLAGS : {} });
     }
-    // 其它请求(GAR 等)返回错误即可，我们只关心请求本身
+    // 不回用户偏好,对话请求会少一个 x-amzn-kiro-fallback 头
+    if (op === 'GetUserPreference') return reply(res, {});
+    if (op === 'InvokeMCP') {
+      return reply(res, { id: body.id ?? 'tools_list', jsonrpc: '2.0', result: { tools: [] } });
+    }
+    // 其它请求(对话等)返回错误即可，我们只关心请求本身
     reply(res, { __type: 'InternalServerException', message: 'capture-only' }, 500);
   });
 });
@@ -228,7 +252,7 @@ server.listen(port, '127.0.0.1', () => {
 NODE_EOF
 
 echo "→ 启动本地捕获服务器 (127.0.0.1:$PORT)"
-CAPTURE_FILE="$CAPTURE_FILE" CAPTURE_PORT="$PORT" node "$WORKDIR/server.cjs" > "$WORKDIR/server.log" 2>&1 &
+CAPTURE_FILE="$CAPTURE_FILE" CAPTURE_WORKDIR="$WORKDIR" CAPTURE_PORT="$PORT" node "$WORKDIR/server.cjs" > "$WORKDIR/server.log" 2>&1 &
 SERVER_PID=$!
 
 # 等捕获服务器就绪
@@ -250,27 +274,34 @@ MOCK_URL="http://127.0.0.1:$PORT"
 # TUI 要一个 stdin 不关的伪终端(stdin EOF 即退出):`script` 给 pty,stdin 接一个由 keepalive 进程
 # 撑着的管道(BSD `script` 不收 FIFO 作 stdin)。`--trust-workspace` 只对本次启动跳过「信任此工作区」、
 # 不落盘。`--model auto` 与 mock 的 MOCK_MODEL 一致:不写则 KAS 用本机 `chat.defaultModel`,fixture
-# 随机器设置漂移。录到 GAR 即收尾。
-echo "→ 触发交互式 chat --v3 (伪终端里的 TUI,捕获 KAS 的 GenerateAssistantResponse / InvokeMCP 等)"
+# 随机器设置漂移。录到主会话的对话请求即收尾。
 TUI_CMD=("$KIRO2CLAUDE_CLI_BIN" chat --v3 --trust-workspace --model auto --trust-tools= ping)
 if [[ "$(uname -s)" == "Darwin" ]]; then
   SCRIPT_ARGS=(-q /dev/null "${TUI_CMD[@]}")
 else
   SCRIPT_ARGS=(-q -c "$(printf '%q ' "${TUI_CMD[@]}")" /dev/null)
 fi
-{ sleep 120 & echo $! > "$WORKDIR/keepalive.pid"; wait; } 2>/dev/null \
-  | (cd "$WORKDIR" && exec env KIRO_KAS_ENDPOINT="$MOCK_URL" KIRO_KAS_CONTROL_PLANE_ENDPOINT="$MOCK_URL" \
-      TERM="${TERM:-xterm-256color}" script "${SCRIPT_ARGS[@]}" >/dev/null 2>&1) &
-TUI_PID=$!
-for _ in $(seq 1 120); do
-  grep -q 'GenerateAssistantResponse' "$CAPTURE_FILE" 2>/dev/null && break
-  kill -0 "$TUI_PID" 2>/dev/null || break
-  sleep 0.25
-done
-stop_tui
+# 一轮抓一条对话 API,$1 = 期望录到的操作名
+capture_round() {
+  echo "→ 触发交互式 chat --v3 (伪终端里的 TUI,捕获 $1)"
+  echo "$1" > "$WORKDIR/round"
+  { sleep 180 & echo $! > "$WORKDIR/keepalive.pid"; wait; } 2>/dev/null \
+    | (cd "$WORKDIR" && exec env KIRO_KAS_ENDPOINT="$MOCK_URL" KIRO_KAS_CONTROL_PLANE_ENDPOINT="$MOCK_URL" \
+        TERM="${TERM:-xterm-256color}" script "${SCRIPT_ARGS[@]}" >/dev/null 2>&1) &
+  TUI_PID=$!
+  # 首次运行 kiro-cli 要先解包自带的 runtime(约 450MB),等得久一些
+  for _ in $(seq 1 480); do
+    [[ -e "$WORKDIR/done-$1" ]] && break
+    kill -0 "$TUI_PID" 2>/dev/null || break
+    sleep 0.25
+  done
+  stop_tui
+}
+capture_round GenerateAssistantResponse
+capture_round CreateResponse
 
 # ---------------------------------------------------------------------------
-# 3) Rust 外壳:临时 settings 覆盖,录它的 UA
+# 3) Rust 外壳:临时 settings 覆盖,录 GetUsageLimits
 # ---------------------------------------------------------------------------
 SETTING_VALUE="{\"endpoint\":\"$MOCK_URL\",\"region\":\"us-east-1\"}"
 for k in "${ENDPOINT_KEYS[@]}"; do
@@ -279,10 +310,10 @@ for k in "${ENDPOINT_KEYS[@]}"; do
   fi
 done
 if [[ "${#SET_KEYS[@]}" -gt 0 ]]; then
-  echo "→ 触发 profile (捕获 Rust 外壳的 UA)"
-  "$KIRO2CLAUDE_CLI_BIN" profile >/dev/null 2>&1 || true
+  echo "→ 触发 whoami (捕获 Rust 外壳的 GetUsageLimits)"
+  "$KIRO2CLAUDE_CLI_BIN" whoami >/dev/null 2>&1 || true
 else
-  echo "→ 跳过 Rust 外壳捕获(当前 kiro-cli 不接受 endpoint settings),shell UA 走内置兜底"
+  echo "→ 跳过 Rust 外壳捕获(当前 kiro-cli 不接受 endpoint settings)"
 fi
 
 # 等捕获落盘
@@ -305,81 +336,77 @@ const fs = require('fs');
 const [,, rawPath, outPath, kiroCliVersion] = process.argv;
 const raw = JSON.parse(fs.readFileSync(rawPath, 'utf-8'));
 
-const isKas = (r) => /\baws-sdk-js\//.test(r.headers['user-agent'] || '');
-const isShell = (r) => /\baws-sdk-rust\//.test(r.headers['user-agent'] || '');
-const find = (pred, suffix) => raw.find((r) => pred(r) && String(r.headers['x-amz-target'] || '').endsWith(suffix));
+const isShell = (r) => /^aws-sdk-rust\//.test(r.headers['user-agent'] || '');
+const isKas = (r) => /\bKAS\//.test(r.headers['user-agent'] || '');
 
-const gar = find(isKas, '.GenerateAssistantResponse');
-const mcp = find(isKas, '.InvokeMCP');
-const shellSample = raw.find(isShell);
-
-if (!gar) {
-  console.error('错误: 没有捕获到 KAS 的 GenerateAssistantResponse。kiro-cli 可能不支持 --v3,');
-  console.error('      或交互会话没起来 / 不认 KIRO_KAS_ENDPOINT(需 2.34.0+)。fixture 未写入。');
+// 网关用到的操作 → 取哪条抓包。对话取主会话那条;GetUsageLimits 取 Rust 外壳的 whoami(KAS 也发同名
+// 操作,但在另一个 service 下、响应不带账号 email)。键名同 client-profile.ts 的 UpstreamOperation。
+const OPERATIONS = {
+  createResponse: (r) => r.op === 'CreateResponse' && r.main,
+  generateAssistantResponse: (r) => r.op === 'GenerateAssistantResponse' && r.main,
+  invokeMcp: (r) => r.op === 'InvokeMCP' && isKas(r),
+  getFeatureConfiguration: (r) => r.op === 'GetFeatureConfiguration' && isKas(r),
+  listAvailableModels: (r) => r.op === 'ListAvailableModels' && isKas(r),
+  getUsageLimits: (r) => r.op === 'GetUsageLimits' && isShell(r),
+};
+const picked = {};
+for (const [op, pred] of Object.entries(OPERATIONS)) picked[op] = raw.find(pred);
+const missing = Object.keys(picked).filter((op) => !picked[op]);
+if (missing.length > 0) {
+  // 缺一个就不写:网关会拿内置快照补上缺的操作,拼出版本不一致的画像
+  console.error(`错误: 没有捕获到 ${missing.join(' / ')}。kiro-cli 的请求形态可能又变了,或会话没起来。`);
+  console.error(`      录到的操作: ${raw.map((r) => r.op || r.url).join(', ')}`);
+  console.error('      fixture 未写入。');
   process.exit(1);
 }
 
-// KAS 的 UA 有两个平台 token:`os/darwin#25.6.0`(Node 的 platform#release)与 KiroCLI 段的
-// `os/darwin`(Node 的 platform),分别抽成 `{jsOs}` / `{platform}`,runtime 按实际平台还原;
-// `{os}` 那条只为非交互会话录的老 fixture。规则与 client-profile.ts 的 normalizeKasUa /
-// normalizeShellUa 逐条一致(两处同改)。`md/nodejs#…` 是 kiro-cli 自带 Node 的版本,不是网关的,
-// 原样保留。先替换 `{jsOs}`,否则 `os/linux#…` 会被后面的规则吞掉。
-function templateKasUa(ua) {
-  if (!ua) return null;
+// UA 里的平台 token 换成占位符,runtime 按实际平台还原;规则与 client-profile.ts 的 templateUa
+// 逐条一致(两处同改),理由见那里。`md/nodejs#…` 是 kiro-cli 自带 Node 的版本,原样保留。
+function templateUa(ua) {
+  if (ua.startsWith('aws-sdk-rust/')) return ua.replace(/\bos\/(macos|linux|windows)\b/g, 'os/{os}');
   return ua
     .replace(/\bos\/(darwin|linux|win32)#[^\s]+/g, 'os/{jsOs}')
-    .replace(/\bos\/(darwin|linux|win32)\b/g, 'os/{platform}')
-    .replace(/\bos\/(macos|windows)\b/g, 'os/{os}');
-}
-
-// Rust 外壳的 UA:`api/<service>/<ver>` 的 service 抽成 `{service}`,os 抽成 `{os}`。
-function templateShellUa(ua) {
-  if (!ua) return null;
-  return ua.replace(/api\/[a-z]+\//i, 'api/{service}/').replace(/\bos\/(macos|linux|windows)\b/g, 'os/{os}');
+    .replace(/\bos\/(darwin|linux|win32)\b/g, 'os/{platform}');
 }
 
 const REDACTED_ARN = 'arn:aws:codewhisperer:us-east-1:000000000000:profile/REDACTED';
 
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+const ID_KEYS = new Set([
+  'clientId', 'clientToken', 'conversationId', 'rootConversationId', 'agentContinuationId',
+  'kiro:conversation_id', 'kiro:root_conversation_id', 'kiro:agent_continuation_id',
+]);
+
+/** KAS 注入的时间戳 / 路径每次不同,归一化后重抓不产生无意义 diff;过长的 prompt 截断。 */
+function redactText(text) {
+  let out = text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})/g, '<captured_at>');
+  // TUI 报的是解析过符号链接的路径(macOS 的 /var → /private/var),两种都换;长的先换
+  const cwd = process.env.KIRO2CLAUDE_CAPTURE_CWD;
+  if (cwd) for (const p of [fs.realpathSync(cwd), cwd]) out = out.split(p).join('<cwd>');
+  const home = process.env.KIRO2CLAUDE_CAPTURE_HOME;
+  if (home) out = out.split(home).join('<home>');
+  return out.length > 200 ? out.slice(0, 200) + '… <truncated>' : out;
+}
+
+function redact(key, value) {
+  if (typeof value === 'string') {
+    if (key === 'profileArn') return REDACTED_ARN;
+    if (ID_KEYS.has(key)) return value.startsWith('sess_') ? `sess_${NIL_UUID}` : NIL_UUID;
+    return redactText(value);
+  }
+  // KAS 自己的工具定义与网关无关(网关转发客户端的工具),只留名字
+  if (key === 'tools' && Array.isArray(value)) {
+    return value.map((t) => t?.toolSpecification?.name ?? t?.name ?? '<tool>');
+  }
+  if (Array.isArray(value)) return value.map((v) => redact('', v));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(k, v)]));
+  }
+  return value;
+}
+
 function redactBody(bodyText) {
-  if (!bodyText) return null;
-  let body;
-  try { body = JSON.parse(bodyText); } catch { return null; }
-  const visit = (obj) => {
-    if (obj && typeof obj === 'object') {
-      for (const k of Object.keys(obj)) {
-        if (k === 'profileArn' && typeof obj[k] === 'string') {
-          obj[k] = REDACTED_ARN;
-        } else if (k === 'clientId' && typeof obj[k] === 'string' && obj[k].length > 10) {
-          obj[k] = '00000000-0000-0000-0000-000000000000';
-        } else if (k === 'clientToken' && typeof obj[k] === 'string') {
-          obj[k] = '00000000-0000-0000-0000-000000000000';
-        } else if ((k === 'conversationId' || k === 'rootConversationId') && typeof obj[k] === 'string') {
-          obj[k] = obj[k].startsWith('sess_') ? 'sess_00000000-0000-0000-0000-000000000000' : '00000000-0000-0000-0000-000000000000';
-        } else if (k === 'agentContinuationId' && typeof obj[k] === 'string') {
-          obj[k] = '00000000-0000-0000-0000-000000000000';
-        } else if (k === 'content' && typeof obj[k] === 'string') {
-          // KAS 注入的时间戳 / 路径每次不同,归一化后重抓不产生无意义 diff
-          obj[k] = obj[k].replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})/g, '<captured_at>');
-          // TUI 报的是解析过符号链接的路径(macOS 的 /var → /private/var),两种都换;长的先换
-          const cwd = process.env.KIRO2CLAUDE_CAPTURE_CWD;
-          if (cwd) for (const p of [fs.realpathSync(cwd), cwd]) obj[k] = obj[k].split(p).join('<cwd>');
-          const home = process.env.KIRO2CLAUDE_CAPTURE_HOME;
-          if (home) obj[k] = obj[k].split(home).join('<home>');
-          // 截断过长的 prompt / tool spec 描述，避免 fixture 膨胀
-          if (obj[k].length > 200) obj[k] = obj[k].slice(0, 200) + '… <truncated>';
-        } else if (k === 'description' && typeof obj[k] === 'string' && obj[k].length > 200) {
-          obj[k] = obj[k].slice(0, 200) + '… <truncated>';
-        } else if (k === 'tools' && Array.isArray(obj[k])) {
-          // KAS 自己的工具定义与网关无关(网关转发客户端的工具),只留名字
-          obj[k] = obj[k].map((t) => t?.toolSpecification?.name ?? t?.name ?? '<tool>');
-        } else {
-          visit(obj[k]);
-        }
-      }
-    }
-  };
-  visit(body);
-  return body;
+  try { return redact('', JSON.parse(bodyText)); } catch { return null; }
 }
 
 function redactUrl(p) {
@@ -387,57 +414,31 @@ function redactUrl(p) {
   return p.replace(/profileArn=[^&]+/g, 'profileArn=arn%3Aaws%3Acodewhisperer%3Aus-east-1%3A000000000000%3Aprofile%2FREDACTED');
 }
 
-// 重试三件套：值随 attempt 变，抓包时点不同就抓到不同的值，进 fixture 只会制造无谓
-// 的 diff churn 并诱人「照 fixture 改代码」。owner 与格式证据在 `applyRetryHeaders`
-// （packages/core/src/kiro/retry-executor.ts）——加成员时两处同改。
-const RETRY_HEADERS = new Set(['amz-sdk-invocation-id', 'amz-sdk-request', 'x-kiro-attempt']);
-// 每请求变化或由网关按请求填写的头,不进静态头
-const DYNAMIC_HEADERS = new Set(['authorization', 'host', 'content-length', 'x-amz-target', 'user-agent', 'x-amz-user-agent']);
+// 随请求变化、由网关按请求填写的头:凭据与传输层、重试头(owner 是 retry-executor.ts 的
+// `applyRetryHeaders`)、会话模式与 profileArn(provider.ts)。值进了 fixture 只会制造 diff churn、诱人
+// 「照 fixture 改代码」,还会把 profileArn 带进仓库。
+const DYNAMIC_HEADERS = new Set([
+  'authorization', 'host', 'content-length',
+  'amz-sdk-invocation-id', 'amz-sdk-request', 'x-amzn-kiro-attempt',
+  'x-amzn-kiro-mode-identifier', 'x-amzn-kiro-profile',
+]);
 
-function redactHeaders(h, templateUa) {
+/** 除动态头以外的全部头;UA 换模板,optout(有才写)一律 'true'——隐私硬约束,不随抓包机设置漂移。 */
+function staticHeadersOf(record) {
   const out = {};
-  for (const [k, v] of Object.entries(h)) {
-    if (k === 'authorization' || k === 'host' || k === 'content-length' || RETRY_HEADERS.has(k)) continue;
-    if (k === 'x-amzn-codewhisperer-optout') {
-      // 项目隐私硬约束:始终 opt-out,不随抓包机的 telemetry 设置漂移
-      out[k] = 'true';
-    } else if ((k === 'user-agent' || k === 'x-amz-user-agent') && typeof v === 'string') {
-      out[k] = templateUa(v);
-    } else {
-      out[k] = v;
-    }
+  for (const [k, v] of Object.entries(record.headers)) {
+    if (DYNAMIC_HEADERS.has(k)) continue;
+    if (k === 'x-amzn-codewhisperer-optout') out[k] = 'true';
+    else if (k === 'user-agent' || k === 'x-amz-user-agent') out[k] = templateUa(v);
+    else out[k] = v;
   }
   return out;
 }
 
-/** 静态头:抓包里除动态头与重试头以外的全部头,optout 一律强制 'true'。 */
-function staticHeadersOf(sample) {
-  const out = {};
-  for (const [k, v] of Object.entries(sample.headers)) {
-    if (DYNAMIC_HEADERS.has(k) || RETRY_HEADERS.has(k)) continue;
-    out[k] = v;
-  }
-  // 隐私硬约束:staticHeaders 会原样塞进网关发往上游的每个请求,强制 opt-out 训练
-  out['x-amzn-codewhisperer-optout'] = 'true';
-  return out;
-}
+const garBody = redactBody(picked.generateAssistantResponse.bodyText) ?? {};
+const cs = garBody.conversationState ?? {};
 
-const garBody = redactBody(gar.bodyText) || {};
-const cs = garBody.conversationState || {};
-const uim = (cs.currentMessage && cs.currentMessage.userInputMessage) || {};
-
-const kasTargets = {};
-for (const r of raw.filter(isKas)) {
-  const t = String(r.headers['x-amz-target'] || '');
-  const op = t.split('.').pop();
-  if (!op) continue;
-  const key = op.charAt(0).toLowerCase() + op.slice(1);
-  if (key === 'invokeMCP') kasTargets.invokeMcp = t;
-  else kasTargets[key] = t;
-}
-
-// 稳定化输出:递归按 key 排序;samples 按 (UA 家族, target, method, urlPath) 排序;
-// 不写 capturedAt,相同输入产出相同 JSON。
+// 稳定化输出:递归按 key 排序,不写 capturedAt,相同输入产出相同 JSON。
 function sortKeys(value) {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value && typeof value === 'object') {
@@ -448,61 +449,51 @@ function sortKeys(value) {
   return value;
 }
 
-const samples = raw
-  .map((r) => ({
-    engine: isKas(r) ? 'kas' : isShell(r) ? 'shell' : 'unknown',
-    target: r.headers['x-amz-target'] || null,
-    method: r.method,
-    urlPath: redactUrl(r.url),
-    headers: redactHeaders(r.headers, isKas(r) ? templateKasUa : templateShellUa),
-    body: redactBody(r.bodyText),
-  }))
-  .sort((a, b) => {
-    const ka = `${a.engine}\u0000${a.target || ''}\u0000${a.method}\u0000${a.urlPath || ''}`;
-    const kb = `${b.engine}\u0000${b.target || ''}\u0000${b.method}\u0000${b.urlPath || ''}`;
-    return ka < kb ? -1 : ka > kb ? 1 : 0;
-  });
+// 只收网关用到的操作:其余(账号偏好、企业策略等)与网关无关,响应里带的账号信息也不该进仓库
+const samples = Object.entries(picked).map(([operation, r]) => ({
+  operation,
+  method: r.method,
+  url: redactUrl(r.url),
+  body: redactBody(r.bodyText),
+}));
 
 const profile = {
   kiroCliVersion,
   note: [
     'Generated by scripts/capture-kiro-cli.sh from a real local kiro-cli instance (chat --v3).',
-    'kas = requests sent by the KAS agent process (GenerateAssistantResponse / InvokeMCP); shell = the Rust CLI shell.',
+    'requests = static headers per upstream operation, used verbatim by the gateway; samples = redacted bodies for diffing only.',
     'Sensitive fields (Authorization / profileArn / cwd / clientId / conversation ids) have been redacted.',
-    'All objects sorted by key alphabetically; samples sorted by (engine, target, method, urlPath). Identical input produces identical JSON.',
+    'All objects sorted by key alphabetically. Identical input produces identical JSON.',
   ],
   kas: {
-    staticHeaders: staticHeadersOf(gar),
-    ...(mcp ? { mcpStaticHeaders: staticHeadersOf(mcp) } : {}),
-    userAgent: templateKasUa(gar.headers['user-agent']),
-    xAmzUserAgent: templateKasUa(gar.headers['x-amz-user-agent']),
-    amzTargets: kasTargets,
     body: {
-      origin: uim.origin,
+      origin: cs.currentMessage?.userInputMessage?.origin,
       agentMode: garBody.agentMode,
       agentTaskType: cs.agentTaskType,
       chatTriggerType: cs.chatTriggerType,
     },
   },
-  ...(shellSample
-    ? {
-        shell: {
-          staticHeaders: staticHeadersOf(shellSample),
-          userAgent: templateShellUa(shellSample.headers['user-agent']),
-          xAmzUserAgent: templateShellUa(shellSample.headers['x-amz-user-agent']),
-        },
-      }
-    : {}),
+  requests: Object.fromEntries(
+    Object.entries(picked).map(([op, r]) => [
+      op,
+      {
+        urlPath: r.url.split('?')[0],
+        headers: staticHeadersOf(r),
+        // 全部头的先后与大小写(只有名字);头对象本身会按 key 排序,丢了这个信息
+        headerOrder: r.rawHeaders.filter((_, i) => i % 2 === 0),
+      },
+    ]),
+  ),
   samples,
 };
 
 fs.writeFileSync(outPath, JSON.stringify(sortKeys(profile), null, 2) + '\n');
 console.log(`✓ 写入 ${outPath}`);
 console.log(`  kiroCliVersion  : ${kiroCliVersion}`);
-console.log(`  kas user-agent  : ${profile.kas.userAgent}`);
-console.log(`  kas targets     : ${Object.values(profile.kas.amzTargets).join(', ')}`);
 console.log(`  kas body        : ${JSON.stringify(profile.kas.body)}`);
-console.log(`  shell user-agent: ${profile.shell ? profile.shell.userAgent : '(未捕获,走内置兜底)'}`);
+for (const [op, r] of Object.entries(profile.requests)) {
+  console.log(`  ${op}: ${r.headers['x-amz-target'] ?? r.urlPath}\n    UA ${r.headers['user-agent']}`);
+}
 NODE_EOF
 
 echo "→ 完成。fixture 是 kiro-cli 版本号的唯一真相源。"

@@ -204,6 +204,17 @@ export const MODELS: Model[] = [
     type: 'chat',
     max_tokens: 64000,
   },
+  // Amazon Ergo 1.0(预览,仅文本)。上游不给发布日期,created 取首次在 ListAvailableModels 里见到的
+  // 日期(2026-12-17)。
+  {
+    id: 'amazon-ergo',
+    object: 'model',
+    created: 1797465600,
+    owned_by: 'amazon',
+    display_name: 'Amazon Ergo 1.0 (Preview)',
+    type: 'chat',
+    max_tokens: 64000,
+  },
 ];
 
 /** Shape the catalog as the `list`-typed response expected by clients. */

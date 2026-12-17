@@ -1,4 +1,12 @@
-import type { ConversationState, EffortLevel, UserMessage } from './conversation.js';
+import { orderMembers, WIRE_MEMBERS } from '../../wire-order.js';
+import type {
+  AssistantMessage,
+  ConversationState,
+  EffortLevel,
+  Message,
+  UserInputMessageContext,
+  UserMessage,
+} from './conversation.js';
 
 /**
  * 请求顶层的模型附加参数,effort 唯一生效的位置(kiro-cli KAS 也发在这里)。形状逐模型由上游
@@ -20,6 +28,24 @@ export interface KiroRequest {
   /** KAS 顶层字段:主会话 `vibe`,subagent 会话为子 agent 的模式 */
   agentMode?: string;
   additionalModelRequestFields?: AdditionalModelRequestFields;
+}
+
+/** 上 wire 后的用户消息:空集合已省略。 */
+export type WireUserMessage = Omit<UserMessage, 'images' | 'userInputMessageContext'> & {
+  images?: UserMessage['images'];
+  userInputMessageContext?: Partial<UserInputMessageContext>;
+};
+
+export type WireMessage =
+  | { userInputMessage: WireUserMessage }
+  | { assistantResponseMessage: AssistantMessage };
+
+/** `serializeKiroRequest` 产出的 JSON 的形状;拿着序列化结果再加工(`provider.ts`)时用它。 */
+export interface WireKiroRequest extends Omit<KiroRequest, 'conversationState'> {
+  conversationState: Omit<ConversationState, 'currentMessage' | 'history'> & {
+    currentMessage: { userInputMessage: WireUserMessage };
+    history?: WireMessage[];
+  };
 }
 
 /**
@@ -78,39 +104,66 @@ export function stripReasoningContent(serialized: string): string | undefined {
  * 工具参数(`toolUses[].input`)、工具结果、工具 schema 是不透明载荷,里面的 `kind` / `images: []`
  * 是模型或工具的原话,改了就篡改了历史。
  */
-export function serializeKiroRequest(req: KiroRequest): string {
-  const structural = collectStructuralNodes(req.conversationState);
-  return JSON.stringify(req, function (this: unknown, key: string, value: unknown) {
-    if (!structural.has(this as object)) return value;
-    // 剥离 Message union 上的 discriminator tag
-    if (key === 'kind') return undefined;
-    if (
-      (key === 'history' || key === 'images' || key === 'toolResults') &&
-      Array.isArray(value) &&
-      value.length === 0
-    ) {
-      return undefined;
-    }
-    if (key === 'userInputMessageContext' && isAllEmpty(value)) return undefined;
-    return value;
-  });
+export function serializeKiroRequest(request: KiroRequest): string {
+  const state = request.conversationState;
+  return JSON.stringify(
+    orderMembers(
+      {
+        ...request,
+        conversationState: orderMembers(
+          {
+            ...state,
+            currentMessage: { userInputMessage: wireUser(state.currentMessage.userInputMessage) },
+            history: nonEmpty(state.history.map(wireMessage)),
+          },
+          WIRE_MEMBERS.conversationState,
+        ),
+      },
+      WIRE_MEMBERS.generateAssistantResponse,
+    ),
+  );
 }
 
-function collectStructuralNodes(state: ConversationState): WeakSet<object> {
-  const nodes = new WeakSet<object>([state]);
-  const addUser = (m: UserMessage) => {
-    nodes.add(m);
-    if (m.userInputMessageContext) nodes.add(m.userInputMessageContext);
-  };
-  addUser(state.currentMessage.userInputMessage);
-  for (const entry of state.history) {
-    nodes.add(entry);
-    if (entry.kind === 'user') addUser(entry.userInputMessage);
-  }
-  return nodes;
+/** 空集合换成 undefined,由 `JSON.stringify` 省略。 */
+function nonEmpty<T>(items: T[] | undefined): T[] | undefined {
+  return items?.length ? items : undefined;
 }
 
-function isAllEmpty(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  return Object.values(value).every((v) => v === undefined || (Array.isArray(v) && v.length === 0));
+function wireMessage(m: Message): WireMessage {
+  return m.kind === 'user'
+    ? { userInputMessage: wireUser(m.userInputMessage) }
+    : {
+        assistantResponseMessage: orderMembers(
+          m.assistantResponseMessage,
+          WIRE_MEMBERS.assistantResponseMessage,
+        ),
+      };
+}
+
+function wireUser(m: UserMessage): WireUserMessage {
+  return orderMembers(
+    {
+      ...m,
+      images: nonEmpty(m.images),
+      userInputMessageContext: wireContext(m.userInputMessageContext),
+    },
+    WIRE_MEMBERS.userInputMessage,
+  );
+}
+
+/** 两个集合都空才整个省略;有工具结果时空的 `tools` 照发。 */
+function wireContext(
+  ctx: UserInputMessageContext | undefined,
+): WireUserMessage['userInputMessageContext'] {
+  const toolResults = nonEmpty(ctx?.toolResults);
+  if (!toolResults && !ctx?.tools?.length) return undefined;
+  return orderMembers(
+    {
+      toolResults,
+      tools: ctx?.tools?.map((t) => ({
+        toolSpecification: orderMembers(t.toolSpecification, WIRE_MEMBERS.toolSpecification),
+      })),
+    },
+    WIRE_MEMBERS.userInputMessageContext,
+  );
 }

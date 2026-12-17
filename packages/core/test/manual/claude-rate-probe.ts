@@ -21,12 +21,10 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { resolveContextUsage } from '../../src/claude/converter.js';
-import { getKiroClientProfile, requireKasTarget } from '../../src/kiro/client-profile.js';
+import { getKiroClientProfile, renderRequestHeaders } from '../../src/kiro/client-profile.js';
 import { credentialEffectiveApiRegion } from '../../src/kiro/model/credentials.js';
-import { type Event, eventFromFrame } from '../../src/kiro/model/events/base.js';
-import { parseFrame } from '../../src/kiro/parser/frame.js';
 import { seededDoc } from './_harness.mjs';
-import { createRealUpstream } from './_real-provider.js';
+import { createRealUpstream, readUpstreamEvents } from './_real-provider.js';
 
 type Obj = Record<string, unknown>;
 const { provider, tokenManager } = createRealUpstream();
@@ -53,19 +51,7 @@ async function send(body: Obj): Promise<Result> {
   try {
     const res = await provider.callApiStream(JSON.stringify(body));
     s.status = res.status;
-    const chunks: Buffer[] = [];
-    for await (const c of res.data as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
-    let buf = Buffer.concat(chunks);
-    while (buf.length) {
-      const r = parseFrame(buf);
-      if (!r) break;
-      buf = buf.subarray(r.consumed);
-      let ev: Event;
-      try {
-        ev = eventFromFrame(r.frame);
-      } catch {
-        continue;
-      }
+    for (const ev of await readUpstreamEvents(res)) {
       if (ev.kind === 'AssistantResponse') s.text += ev.content;
       if (ev.kind === 'Metadata') s.stopReason = ev.stopReason;
       if (ev.kind === 'Error' || ev.kind === 'Exception')
@@ -156,8 +142,7 @@ if (ONLY.has('models')) {
   const res = await fetch(`https://management.${region}.kiro.dev/`, {
     method: 'POST',
     headers: {
-      ...profile.kas.staticHeaders,
-      'x-amz-target': requireKasTarget(profile, 'listAvailableModels'),
+      ...renderRequestHeaders(profile, 'listAvailableModels'),
       authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({

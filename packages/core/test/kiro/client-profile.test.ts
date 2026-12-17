@@ -7,24 +7,33 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   _resetKiroClientProfileCacheForTesting,
   getKiroClientProfile,
-  renderKasUserAgent,
-  renderKasXAmzUserAgent,
-  renderShellUserAgent,
-  renderShellXAmzUserAgent,
-  requireKasTarget,
+  renderRequestHeaders,
+  type UpstreamOperation,
 } from '../../src/kiro/client-profile.js';
 
 /**
- * client-profile 模块的职责是「加载并缓存捕获脚本产出的 kiro-cli 请求画像」,分 `kas`(kiro-cli
- * `chat --v3` 的对话进程)与 `shell`(Rust 外壳)两个身份。测试覆盖:
- *   1. 默认(仓库 fixture)下的 V3 形态
- *   2. UA 模板里 `{jsOs}` / `{os}` / `{service}` 占位的渲染
- *   3. `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向自定义 JSON;V2 时代的旧 fixture 回退到内置快照
+ * client-profile 加载并缓存捕获脚本产出的 kiro-cli 请求画像,按上游操作各存一份静态头。测试覆盖:
+ *   1. 默认(仓库 fixture)下的 3.x 形态,以及它与内置快照不漂移
+ *   2. UA 模板占位的渲染
+ *   3. `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向自定义 JSON;旧脚本的 fixture 回退到内置快照
  *   4. optout 隐私约束与缓存语义
  */
 
 const kiroOsToken = (): string =>
   process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
+
+const KAS_OPERATIONS: UpstreamOperation[] = [
+  'createResponse',
+  'generateAssistantResponse',
+  'invokeMcp',
+  'getFeatureConfiguration',
+  'listAvailableModels',
+];
+const CONVERSATION_OPERATIONS: UpstreamOperation[] = [
+  'createResponse',
+  'generateAssistantResponse',
+  'invokeMcp',
+];
 
 describe('getKiroClientProfile', () => {
   const originalEnv = process.env.KIRO2CLAUDE_CLIENT_PROFILE_PATH;
@@ -55,65 +64,95 @@ describe('getKiroClientProfile', () => {
     }
   }
 
-  it('returns the kiro-cli V3 (KAS) wire shape', () => {
+  it('returns the kiro-cli 3.x wire shape per operation', () => {
     const profile = getKiroClientProfile();
     expect(profile.mode).toBe('kiro-cli');
+    expect(profile.kiroCliVersion).toMatch(/^\d+\.\d+\.\d+$/);
 
     // 交互会话的身份;非交互会话是 AI_EDITOR + 归因头 unrecognized
-    expect(profile.kas.body.origin).toBe('KIRO_CLI');
-    expect(profile.kas.body.agentMode).toBe('vibe');
-    expect(profile.kas.body.subagentAgentMode).toBe('general-task-execution');
-    expect(profile.kas.body.agentTaskType).toBe('vibe');
-    expect(profile.kas.body.chatTriggerType).toBe('MANUAL');
+    expect(profile.kas.body).toEqual({
+      origin: 'KIRO_CLI',
+      agentMode: 'vibe',
+      subagentAgentMode: 'general-task-execution',
+      agentTaskType: 'vibe',
+      chatTriggerType: 'MANUAL',
+    });
 
-    expect(requireKasTarget(profile, 'generateAssistantResponse')).toBe(
-      'KiroRuntimeService.GenerateAssistantResponse',
+    const { requests } = profile;
+    expect(requests.createResponse.urlPath).toBe('/v1/responses');
+    expect(requests.createResponse.headers).not.toHaveProperty('x-amz-target');
+    expect(requests.createResponse.headers['x-amzn-kiro-origin']).toBe('KIRO_CLI');
+    const targets = Object.fromEntries(
+      Object.entries(requests).map(([op, r]) => [op, r.headers['x-amz-target']]),
     );
-    expect(requireKasTarget(profile, 'invokeMcp')).toBe('KiroRuntimeService.InvokeMCP');
-    expect(profile.shell.amzTargets.getUsageLimits).toBe(
-      'AmazonCodeWhispererService.GetUsageLimits',
-    );
+    expect(targets).toEqual({
+      createResponse: undefined,
+      generateAssistantResponse: 'KiroRuntimeService.GenerateAssistantResponse',
+      invokeMcp: 'KiroRuntimeService.InvokeMCP',
+      getFeatureConfiguration: 'KiroRuntimeService.GetFeatureConfiguration',
+      listAvailableModels: 'KiroControlPlaneBearerService.ListAvailableModels',
+      getUsageLimits: 'AmazonCodeWhispererService.GetUsageLimits',
+    });
 
-    // KAS 的 GAR 带 attribution、不带 accept;MCP 不带 attribution
-    expect(profile.kas.staticHeaders['x-amzn-kiro-client-attribution']).toBe('kiro-cli');
-    expect(profile.kas.staticHeaders).not.toHaveProperty('accept');
-    expect(profile.kas.mcpStaticHeaders).not.toHaveProperty('x-amzn-kiro-client-attribution');
+    // 归因头只有 GAR 带;KAS 不发 accept
+    expect(requests.generateAssistantResponse.headers['x-amzn-kiro-client-attribution']).toBe(
+      'kiro-cli',
+    );
+    expect(requests.invokeMcp.headers).not.toHaveProperty('x-amzn-kiro-client-attribution');
+    for (const op of KAS_OPERATIONS) expect(requests[op].headers, op).not.toHaveProperty('accept');
   });
 
-  it('renders the KAS UA with Node-style platform tokens and the interactive client tag', () => {
-    const profile = getKiroClientProfile();
-    for (const ua of [renderKasUserAgent(profile), renderKasXAmzUserAgent(profile)]) {
-      expect(ua).toMatch(/^aws-sdk-js\//);
-      expect(ua).not.toMatch(/\{(jsOs|platform|os|service)\}/);
-      // 交互会话的 KiroCLI 段用 Node 的 platform(非交互会话是 kiro-cli 风格的 macos / linux)
-      expect(ua).toMatch(new RegExp(` KAS/\\S+ os/${process.platform} `));
-      expect(ua).toMatch(/ acp-client\/kiro-cli$/);
+  it('per-request headers never enter the static profile', () => {
+    const { requests } = getKiroClientProfile();
+    for (const [op, { headers }] of Object.entries(requests)) {
+      for (const name of Object.keys(headers)) {
+        expect(name, op).not.toMatch(
+          /^(authorization|host|content-length|amz-sdk-|x-amzn-kiro-(attempt|profile|mode-identifier))/i,
+        );
+      }
     }
-    // user-agent 另带 Node 风格的 `os/<platform>#<release>`
-    expect(renderKasUserAgent(profile)).toContain(`os/${process.platform}#${os.release()}`);
   });
 
-  it('renders the shell UA with the service id', () => {
+  it('renders KAS UAs with Node-style platform tokens and the interactive client tag', () => {
     const profile = getKiroClientProfile();
-    const ua = renderShellUserAgent(profile);
-    expect(ua).toMatch(/^aws-sdk-rust\//);
-    expect(ua).toContain('api/codewhispererruntime/');
-    expect(ua).toContain(`os/${kiroOsToken()}`);
-    expect(renderShellXAmzUserAgent(profile)).not.toMatch(/\{/);
+    for (const op of KAS_OPERATIONS) {
+      const ua = renderRequestHeaders(profile, op)['user-agent'];
+      expect(ua, op).not.toMatch(/\{/);
+      expect(ua, op).toMatch(new RegExp(`KiroCLI/\\S+[ -]KAS/\\S+[ -]os/${process.platform}\\b`));
+      expect(ua, op).toMatch(/ acp-client\/kiro-cli$/);
+      // CreateResponse 不经 AWS SDK,UA 只有客户端标识
+      if (op === 'createResponse') expect(ua).toMatch(/^KiroCLI\//);
+      else expect(ua, op).toContain(`os/${process.platform}#${os.release()}`);
+    }
   });
 
-  it('loads a profile from KIRO2CLAUDE_CLIENT_PROFILE_PATH and normalizes platform tokens', () => {
+  it('renders the Rust shell UA for GetUsageLimits', () => {
+    const headers = renderRequestHeaders(getKiroClientProfile(), 'getUsageLimits');
+    expect(headers['user-agent']).toMatch(/^aws-sdk-rust\//);
+    expect(headers['user-agent']).toContain('api/codewhispererruntime/');
+    expect(headers['user-agent']).toContain(`os/${kiroOsToken()} `);
+    expect(headers['x-amz-user-agent']).not.toMatch(/\{/);
+  });
+
+  it('loads a custom profile, templating concrete platform tokens', () => {
     withProfileFile(
       {
         kiroCliVersion: 'test-9.9.9',
-        kas: {
-          staticHeaders: { 'content-type': 'application/x-amz-json-1.0' },
-          userAgent: 'custom-js/1.0 os/darwin#25.6.0 lang/js os/macos',
-          xAmzUserAgent: 'custom-js/1.0 os/macos',
-          amzTargets: { generateAssistantResponse: 'Custom.GenerateAssistantResponse' },
-          body: { origin: 'TEST_ORIGIN', agentMode: 'test-mode' },
+        kas: { body: { origin: 'TEST_ORIGIN', agentMode: 'test-mode' } },
+        requests: {
+          generateAssistantResponse: {
+            urlPath: '/custom',
+            headers: {
+              'x-amz-target': 'Custom.GenerateAssistantResponse',
+              'user-agent': 'custom-js/1.0 os/darwin#25.6.0 KiroCLI/9 os/darwin md/x',
+              'x-amz-user-agent': 'KiroCLI/9-os/darwin-md/x',
+            },
+          },
+          getUsageLimits: {
+            urlPath: '/',
+            headers: { 'user-agent': 'aws-sdk-rust/1.0 os/macos x' },
+          },
         },
-        shell: { userAgent: 'custom-rust/1.0 api/{service}/x os/linux' },
       },
       () => {
         const profile = getKiroClientProfile();
@@ -122,72 +161,82 @@ describe('getKiroClientProfile', () => {
         expect(profile.kas.body.agentMode).toBe('test-mode');
         // 没写的字段取内置快照
         expect(profile.kas.body.subagentAgentMode).toBe('general-task-execution');
-        expect(profile.kas.userAgent).toBe('custom-js/1.0 os/{jsOs} lang/js os/{os}');
-        expect(renderKasUserAgent(profile)).toBe(
-          `custom-js/1.0 os/${process.platform}#${os.release()} lang/js os/${kiroOsToken()}`,
+
+        const gar = profile.requests.generateAssistantResponse;
+        expect(gar.urlPath).toBe('/custom');
+        expect(gar.headers['user-agent']).toBe(
+          'custom-js/1.0 os/{jsOs} KiroCLI/9 os/{platform} md/x',
         );
-        expect(renderShellUserAgent(profile)).toBe(
-          `custom-rust/1.0 api/codewhispererruntime/x os/${kiroOsToken()}`,
+        expect(gar.headers['x-amz-user-agent']).toBe('KiroCLI/9-os/{platform}-md/x');
+        // 一个操作整份取自 fixture,不和内置快照拼
+        expect(gar.headers).not.toHaveProperty('x-amzn-kiro-client-attribution');
+        expect(renderRequestHeaders(profile, 'generateAssistantResponse')['user-agent']).toBe(
+          `custom-js/1.0 os/${process.platform}#${os.release()} KiroCLI/9 os/${process.platform} md/x`,
+        );
+        expect(renderRequestHeaders(profile, 'getUsageLimits')['user-agent']).toBe(
+          `aws-sdk-rust/1.0 os/${kiroOsToken()} x`,
+        );
+        // fixture 里没有的操作整份取内置快照
+        expect(profile.requests.invokeMcp.headers['x-amz-target']).toBe(
+          'KiroRuntimeService.InvokeMCP',
         );
       },
     );
   });
 
-  it('templates the bare Node platform token (interactive KiroCLI segment) as {platform}', () => {
+  it('falls back to the built-in snapshot for a fixture written by an older script', () => {
     withProfileFile(
       {
+        kiroCliVersion: '2.34.0',
         kas: {
-          userAgent: 'custom-js/1.0 os/darwin#25.6.0 KiroCLI/9 os/darwin md/x',
-          xAmzUserAgent: 'KiroCLI/9-os/darwin-md/x',
+          userAgent: 'aws-sdk-js/1.0.0 KiroCLI/2.34.0',
+          amzTargets: { generateAssistantResponse: 'Old.GenerateAssistantResponse' },
+          body: { origin: 'KIRO_CLI' },
         },
-      },
-      () => {
-        const profile = getKiroClientProfile();
-        expect(profile.kas.userAgent).toBe('custom-js/1.0 os/{jsOs} KiroCLI/9 os/{platform} md/x');
-        expect(profile.kas.xAmzUserAgent).toBe('KiroCLI/9-os/{platform}-md/x');
-        expect(renderKasXAmzUserAgent(profile)).toBe(`KiroCLI/9-os/${process.platform}-md/x`);
-      },
-    );
-  });
-
-  it('falls back to the built-in V3 snapshot for a V2-era fixture (no `kas` section)', () => {
-    withProfileFile(
-      {
-        kiroCliVersion: '2.21.0',
-        userAgent: 'aws-sdk-rust/1.3.15 api/{service}/x os/{os}',
-        amzTargets: {
-          generateAssistantResponse:
-            'AmazonCodeWhispererStreamingService.GenerateAssistantResponse',
-        },
-        body: { origin: 'KIRO_CLI' },
+        shell: { userAgent: 'aws-sdk-rust/1.3.15 api/{service}/x os/{os}' },
       },
       () => {
         const profile = getKiroClientProfile();
         expect(profile.kiroCliVersion).toBe('unknown');
-        expect(profile.kas.userAgent).toMatch(/^aws-sdk-js\//);
-        expect(requireKasTarget(profile, 'generateAssistantResponse')).toBe(
+        expect(profile.requests.generateAssistantResponse.headers['x-amz-target']).toBe(
           'KiroRuntimeService.GenerateAssistantResponse',
         );
+        expect(profile.requests.createResponse.urlPath).toBe('/v1/responses');
       },
     );
   });
 
-  it('forces the opt-out header on every identity regardless of the fixture', () => {
-    withProfileFile(
-      {
-        kas: {
-          staticHeaders: { 'x-amzn-codewhisperer-optout': 'false' },
-          mcpStaticHeaders: {},
-        },
-        shell: { staticHeaders: { 'x-amzn-codewhisperer-optout': 'false' } },
-      },
-      () => {
-        const profile = getKiroClientProfile();
-        expect(profile.kas.staticHeaders['x-amzn-codewhisperer-optout']).toBe('true');
-        expect(profile.kas.mcpStaticHeaders['x-amzn-codewhisperer-optout']).toBe('true');
-        expect(profile.shell.staticHeaders['x-amzn-codewhisperer-optout']).toBe('true');
-      },
+  it('the fallback snapshot carries the same headers as the repo fixture', () => {
+    const fixture = getKiroClientProfile();
+    _resetKiroClientProfileCacheForTesting();
+    process.env.KIRO2CLAUDE_CLIENT_PROFILE_PATH = '/nonexistent/profile.json';
+    const fallback = getKiroClientProfile();
+    expect(fallback.kiroCliVersion).toBe('unknown');
+    for (const op of Object.keys(fixture.requests) as UpstreamOperation[]) {
+      // 快照可以比 fixture 旧(版本号不同),但头的集合、路径、target 不该漂
+      expect(Object.keys(fallback.requests[op].headers).sort(), op).toEqual(
+        Object.keys(fixture.requests[op].headers).sort(),
+      );
+      expect(fallback.requests[op].urlPath, op).toBe(fixture.requests[op].urlPath);
+      expect(fallback.requests[op].headers['x-amz-target'], op).toBe(
+        fixture.requests[op].headers['x-amz-target'],
+      );
+    }
+  });
+
+  it('forces the opt-out header on everything that carries conversation content', () => {
+    const requests = Object.fromEntries(
+      [...CONVERSATION_OPERATIONS, 'getUsageLimits'].map((op) => [
+        op,
+        { urlPath: '/', headers: { 'x-amzn-codewhisperer-optout': 'false' } },
+      ]),
     );
+    withProfileFile({ requests }, () => {
+      const profile = getKiroClientProfile();
+      for (const op of Object.keys(requests) as UpstreamOperation[]) {
+        expect(profile.requests[op].headers['x-amzn-codewhisperer-optout'], op).toBe('true');
+      }
+    });
   });
 
   it('caches the profile across calls', () => {

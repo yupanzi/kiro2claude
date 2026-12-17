@@ -14,10 +14,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { getKiroClientProfile } from '../../src/kiro/client-profile.js';
-import { type Event, eventFromFrame } from '../../src/kiro/model/events/base.js';
-import { parseFrame } from '../../src/kiro/parser/frame.js';
+import type { Event } from '../../src/kiro/model/events/base.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
-import { createRealUpstream } from './_real-provider.js';
+import { createRealUpstream, readUpstreamEvents } from './_real-provider.js';
 
 type Obj = Record<string, unknown>;
 
@@ -86,19 +85,9 @@ function emptySummary(): Summary {
   };
 }
 
-/** 唯一的帧遍历:把一整段 event-stream 累进 Summary(两种传输共用)。 */
-function drainFrames(raw: Buffer, s: Summary): void {
-  let buf = raw;
-  while (buf.length > 0) {
-    const r = parseFrame(buf);
-    if (!r) break;
-    buf = buf.subarray(r.consumed);
-    let ev: Event;
-    try {
-      ev = eventFromFrame(r.frame);
-    } catch {
-      continue;
-    }
+/** 把事件累进 Summary。 */
+function summarize(events: Event[], s: Summary): void {
+  for (const ev of events) {
     switch (ev.kind) {
       case 'ReasoningContent':
         if (ev.text) {
@@ -135,9 +124,7 @@ async function viaProvider(requestBody: string): Promise<Summary> {
   try {
     const res = await provider.callApiStream(requestBody);
     s.status = res.status;
-    const chunks: Buffer[] = [];
-    for await (const c of res.data as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
-    drainFrames(Buffer.concat(chunks), s);
+    summarize(await readUpstreamEvents(res), s);
   } catch (error) {
     if (error instanceof ProviderError) {
       s.status = `ProviderError:${JSON.stringify(error.kind)}`;

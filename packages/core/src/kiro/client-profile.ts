@@ -1,14 +1,14 @@
 /**
  * Kiro CLI 客户端画像（client profile）
  *
- * 集中管理 kiro2claude 向上游模拟 kiro-cli `chat --v3` 时使用的请求形态,分两个身份:
- * - `kas`:KAS(对话子进程)发的 GAR / InvokeMCP——头、UA 模板、target、body 语义字段
- *   (origin / agentMode / agentTaskType / chatTriggerType)
- * - `shell`:Rust 外壳发的 GetUsageLimits
+ * 集中管理 kiro2claude 向上游模拟 kiro-cli `chat --v3` 时使用的请求形态:
+ * - `requests`:网关会发的每个上游操作各一份抓包形态(路径 + 静态头 + UA 模板 + target)。对话、
+ *   web_search、功能开关由 KAS(对话子进程 `@kiro/agent`)发;额度查询是 Rust 外壳的
+ *   `kiro-cli whoami` 发的那一条。各操作的头和 UA 指标位各不相同,所以按操作存,不做拼装;
+ * - `kas.body`:对话请求体的语义字段(origin / agentMode / agentTaskType / chatTriggerType)。
  *
- * 这个模块是 kiro2claude 唯一的客户端模拟路径——`provider.ts`、
- * `token-manager.ts`、`converter.ts` 都会从这里取 UA / target / body
- * 字段，确保三端使用同一套 kiro-cli 画像，不会偷偷漂移。
+ * 这个模块是 kiro2claude 唯一的客户端模拟路径——`provider.ts`、`token-manager.ts`、`converter.ts`
+ * 都从这里取,确保三端使用同一套 kiro-cli 画像,不会偷偷漂移。
  *
  * 值的加载优先级（高→低）：
  *   1. 环境变量 `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向的 JSON 文件
@@ -31,50 +31,41 @@ import { expandTilde, findUpwards } from '../shared/paths.js';
 // 类型
 // ---------------------------------------------------------------------------
 
-/** KAS 发出的请求 → x-amz-target。网关只发前两个;其余随抓包保留,供对照。 */
-export type KasTargetKey =
+/** 网关会发(或手工探针会发)的上游操作。 */
+export type UpstreamOperation =
+  | 'createResponse'
   | 'generateAssistantResponse'
   | 'invokeMcp'
   | 'getFeatureConfiguration'
   | 'listAvailableModels'
-  | 'getProfile';
+  | 'getUsageLimits';
 
-/**
- * KAS(kiro-cli `chat --v3` 的对话子进程 `@kiro/agent`)的请求身份:对话(GAR)与
- * web_search(InvokeMCP)都以它的形态发出。
- */
-export interface KasIdentity {
-  /** GAR 的静态头 */
-  staticHeaders: Record<string, string>;
-  /** InvokeMCP 的静态头(KAS 不给 MCP 发 attribution 头) */
-  mcpStaticHeaders: Record<string, string>;
+/** 一个上游操作的抓包形态。 */
+export interface UpstreamRequestShape {
+  urlPath: string;
   /**
-   * UA 模板:`{jsOs}` 渲染成 Node 风格的 `<platform>#<release>`,`{platform}` 渲染成 Node 的
-   * `process.platform`(交互会话的 KiroCLI 段用它),`{os}` 渲染成 kiro-cli 风格的
-   * `macos` / `linux` / `windows`。`md/nodejs#…` 是 kiro-cli 自带 Node 的版本,原样保留。
+   * 静态头,含 `x-amz-target` 与两个 UA。UA 是模板:`{jsOs}` 渲染成 Node 风格的
+   * `<platform>#<release>`,`{platform}` 渲染成 Node 的 `process.platform`,`{os}` 渲染成 kiro-cli 风格的
+   * `macos` / `linux` / `windows`(Rust 外壳)。`md/nodejs#…` 是 kiro-cli 自带 Node 的版本,原样保留。
+   * 随请求变化的头(Authorization / host / 重试头 / 会话模式 / profileArn)不在这里。
    */
-  userAgent: string;
-  xAmzUserAgent: string;
-  amzTargets: Partial<Record<KasTargetKey, string>>;
-  /** body 里的语义字段 */
-  body: {
-    origin: string;
-    /** 顶层 `agentMode`:主会话 */
-    agentMode: string;
-    /** 顶层 `agentMode`:subagent 会话(KAS `invoke_sub_agent` 的实测值) */
-    subagentAgentMode: string;
-    agentTaskType: string;
-    chatTriggerType: string;
-  };
+  headers: Record<string, string>;
+  /**
+   * 抓包里全部头(含随请求变化的)的先后与大小写,只有名字没有值;发出前按它重排,见
+   * `wire-order.ts`。内置快照不带,此时保持 axios 的顺序。
+   */
+  headerOrder?: string[];
 }
 
-/** kiro-cli Rust 外壳的请求身份:网关只用它发 GetUsageLimits(V3 下额度查询由外壳而非 KAS 发)。 */
-export interface ShellIdentity {
-  staticHeaders: Record<string, string>;
-  /** UA 模板:`{service}` 为服务标识,`{os}` 同 KAS */
-  userAgent: string;
-  xAmzUserAgent: string;
-  amzTargets: { getUsageLimits: string };
+/** 对话请求体里的语义字段。 */
+export interface KasBodyFields {
+  origin: string;
+  /** 主会话的 agentMode;账号开了 `vibe_to_default_v2_routing_enabled` 时由 provider 换成 `default-v2` */
+  agentMode: string;
+  /** subagent 会话的 agentMode(KAS `invoke_sub_agent` 的实测值) */
+  subagentAgentMode: string;
+  agentTaskType: string;
+  chatTriggerType: string;
 }
 
 export interface KiroClientProfile {
@@ -82,19 +73,51 @@ export interface KiroClientProfile {
   readonly mode: 'kiro-cli';
   /** 捕获时的 kiro-cli 版本 */
   kiroCliVersion: string;
-  kas: KasIdentity;
-  shell: ShellIdentity;
+  kas: { body: KasBodyFields };
+  requests: Record<UpstreamOperation, UpstreamRequestShape>;
 }
+
+/**
+ * 携带对话内容的操作,一律带 `x-amzn-codewhisperer-optout: true`——项目隐私硬约束:绝不让对话数据被
+ * 上游用于训练,不随抓包机的内容收集设置漂移(等价于关掉内容收集的 kiro-cli)。其余操作不含对话内容,
+ * KAS 也不给它们发这个头。`getUsageLimits` 的 Rust 外壳总是发,同样取 `true`。
+ */
+const OPT_OUT_OPERATIONS: readonly UpstreamOperation[] = [
+  'createResponse',
+  'generateAssistantResponse',
+  'invokeMcp',
+  'getUsageLimits',
+];
+const OPT_OUT_HEADER = 'x-amzn-codewhisperer-optout';
 
 // ---------------------------------------------------------------------------
 // Fallback —— fixture 缺失时的兜底快照
 // ---------------------------------------------------------------------------
 
+const FALLBACK_CLIENT_TAG =
+  'KiroCLI/3.11.1 KAS/0.66.168 os/{platform} md/appVersion-3.11.1 app/AmazonQ-For-CLI acp-client/kiro-cli';
+
+function fallbackKasRequest(
+  target: string,
+  opts: { api?: string; metrics: string; tag?: string; headers?: Record<string, string> },
+): UpstreamRequestShape {
+  const tag = opts.tag ?? FALLBACK_CLIENT_TAG;
+  return {
+    urlPath: '/',
+    headers: {
+      'content-type': 'application/x-amz-json-1.0',
+      connection: 'keep-alive',
+      'x-amz-target': target,
+      'user-agent': `aws-sdk-js/1.0.0 ua/2.1 os/{jsOs} lang/js md/nodejs#22.23.4 api/${opts.api ?? 'kiroruntime'}#1.0.0 ${opts.metrics} ${tag}`,
+      'x-amz-user-agent': `aws-sdk-js/1.0.0 ${tag}`,
+      ...opts.headers,
+    },
+  };
+}
+
 /**
- * 兜底 profile。当 fixture 文件不存在、加载失败或缺 `kas` 段(V2 形态)时使用。
- * 数值来源:2026-10 kiro-cli 2.34.0 交互式 `chat --v3` 实测抓包(一次性快照,不维护同步)。
- * 例外:`x-amzn-codewhisperer-optout` 固定 `'true'`(项目隐私硬约束,绝不参与
- * 上游训练 / 遥测),不取抓包值——与 fixture 的归一化立场一致。
+ * 兜底 profile。当 fixture 文件不存在、加载失败或缺 `requests` 段(旧形态)时使用。
+ * 数值来源:2026-12 kiro-cli 3.11.1 交互式 `chat --v3` 实测抓包(一次性快照,不维护同步)。
  *
  * **kiroCliVersion 字段固定为 'unknown'**——版本号的唯一真相源是
  * `fixtures/kiro-cli-profile.json` 的 `kiroCliVersion`。FALLBACK 触发
@@ -106,26 +129,6 @@ const FALLBACK_PROFILE: KiroClientProfile = {
   mode: 'kiro-cli',
   kiroCliVersion: 'unknown',
   kas: {
-    staticHeaders: {
-      'content-type': 'application/x-amz-json-1.0',
-      // 隐私硬约束:始终 opt-out,绝不让对话数据被上游用于训练。与 fixture 同立场。
-      'x-amzn-codewhisperer-optout': 'true',
-      'x-amzn-kiro-client-attribution': 'kiro-cli',
-      connection: 'keep-alive',
-    },
-    mcpStaticHeaders: {
-      'content-type': 'application/x-amz-json-1.0',
-      'x-amzn-codewhisperer-optout': 'true',
-      connection: 'keep-alive',
-    },
-    userAgent:
-      'aws-sdk-js/1.0.0 ua/2.1 os/{jsOs} lang/js md/nodejs#22.22.2 api/kiroruntime#1.0.0 m/N KiroCLI/2.34.0 KAS/0.66.62 os/{platform} md/appVersion-2.34.0 app/AmazonQ-For-CLI acp-client/kiro-cli',
-    xAmzUserAgent:
-      'aws-sdk-js/1.0.0 KiroCLI/2.34.0 KAS/0.66.62 os/{platform} md/appVersion-2.34.0 app/AmazonQ-For-CLI acp-client/kiro-cli',
-    amzTargets: {
-      generateAssistantResponse: 'KiroRuntimeService.GenerateAssistantResponse',
-      invokeMcp: 'KiroRuntimeService.InvokeMCP',
-    },
     body: {
       origin: 'KIRO_CLI',
       agentMode: 'vibe',
@@ -134,18 +137,47 @@ const FALLBACK_PROFILE: KiroClientProfile = {
       chatTriggerType: 'MANUAL',
     },
   },
-  shell: {
-    staticHeaders: {
-      'content-type': 'application/x-amz-json-1.0',
-      'x-amzn-codewhisperer-optout': 'true',
-      accept: '*/*',
-      'accept-encoding': 'gzip',
+  requests: {
+    createResponse: {
+      urlPath: '/v1/responses',
+      headers: {
+        'content-type': 'application/json',
+        connection: 'keep-alive',
+        'x-amzn-kiro-origin': 'KIRO_CLI',
+        'x-amzn-kiro-fallback': '0;max=0',
+        'user-agent': FALLBACK_CLIENT_TAG,
+      },
     },
-    userAgent:
-      'aws-sdk-rust/1.3.10 ua/2.1 api/{service}/0.1.10231 os/{os} lang/rust/1.94.1 md/appVersion-2.34.0 app/AmazonQ-For-CLI',
-    xAmzUserAgent:
-      'aws-sdk-rust/1.3.10 ua/2.1 api/{service}/0.1.10231 os/{os} lang/rust/1.94.1 m/F,C app/AmazonQ-For-CLI',
-    amzTargets: { getUsageLimits: 'AmazonCodeWhispererService.GetUsageLimits' },
+    generateAssistantResponse: fallbackKasRequest('KiroRuntimeService.GenerateAssistantResponse', {
+      metrics: 'm/N',
+      headers: {
+        'x-amzn-kiro-client-attribution': 'kiro-cli',
+        'x-amzn-kiro-fallback': '0;max=0',
+      },
+    }),
+    invokeMcp: fallbackKasRequest('KiroRuntimeService.InvokeMCP', { metrics: 'm/N' }),
+    getFeatureConfiguration: fallbackKasRequest('KiroRuntimeService.GetFeatureConfiguration', {
+      metrics: 'm/N,E',
+      // 这个操作的 UA 里客户端标识是用 `-` 连成一个 token 的,抓包如此
+      tag: 'KiroCLI/3.11.1-KAS/0.66.168-os/{platform}-md/appVersion-3.11.1-app/AmazonQ-For-CLI acp-client/kiro-cli',
+    }),
+    listAvailableModels: fallbackKasRequest('KiroControlPlaneBearerService.ListAvailableModels', {
+      api: 'kirocontrolplanebearer',
+      metrics: 'm/N,E',
+    }),
+    getUsageLimits: {
+      urlPath: '/',
+      headers: {
+        'content-type': 'application/x-amz-json-1.0',
+        accept: '*/*',
+        'accept-encoding': 'gzip',
+        'x-amz-target': 'AmazonCodeWhispererService.GetUsageLimits',
+        'user-agent':
+          'aws-sdk-rust/1.6.0 ua/2.1 api/codewhispererruntime/0.1.19636 os/{os} lang/rust/1.94.1 md/appVersion-3.11.1 app/AmazonQ-For-CLI',
+        'x-amz-user-agent':
+          'aws-sdk-rust/1.6.0 ua/2.1 api/codewhispererruntime/0.1.19636 os/{os} lang/rust/1.94.1 m/F app/AmazonQ-For-CLI',
+      },
+    },
   },
 };
 
@@ -154,41 +186,38 @@ const FALLBACK_PROFILE: KiroClientProfile = {
 // ---------------------------------------------------------------------------
 
 /**
- * 把 UA 里的具体平台 token 换回占位符,按身份分开(两种身份的平台写法不同):
- * - KAS:Node 风格的 `os/<platform>#<release>` → `os/{jsOs}`,KiroCLI 段不带 release 的 Node 平台名
- *   `os/darwin|linux|win32` → `os/{platform}`(交互会话),kiro-cli 风格的 `os/macos|windows` → `os/{os}`
- *   (非交互会话的老 fixture);
- * - Rust 外壳:kiro-cli 风格的 `os/macos|linux|windows` → `os/{os}`。
+ * 把 UA 里的具体平台 token 换回占位符,按发送方分开(两种客户端的平台写法不同):
+ * - KAS(aws-sdk-js / `KiroCLI/…`):Node 风格的 `os/<platform>#<release>` → `os/{jsOs}`,KiroCLI 段
+ *   不带 release 的 `os/darwin|linux|win32` → `os/{platform}`;
+ * - Rust 外壳(aws-sdk-rust):kiro-cli 风格的 `os/macos|linux|windows` → `os/{os}`。
  *
- * 规则与 `scripts/capture-kiro-cli.sh` 的 `templateKasUa` / `templateShellUa` 逐条一致(两处同改):
- * 脚本写 fixture 时已经做过,这里给手工编辑的 fixture 兜底,保证 macOS 抓的画像部署到 Linux 容器
- * 也不会暴露抓包机平台。先换 `{jsOs}`,否则 `os/linux#…` 会被后面的规则截断。
+ * 规则与 `scripts/capture-kiro-cli.sh` 的 `templateUa` 逐条一致(两处同改):脚本写 fixture 时已经
+ * 做过,这里给手工编辑的 fixture 兜底,保证 macOS 抓的画像部署到 Linux 容器也不会暴露抓包机平台。
+ * 先换 `{jsOs}`,否则 `os/linux#…` 会被后面的规则截断。
  */
-function normalizeKasUa(ua: string): string {
+function templateUa(ua: string): string {
+  if (ua.startsWith('aws-sdk-rust/')) {
+    return ua.replace(/\bos\/(macos|linux|windows)\b/g, 'os/{os}');
+  }
   return ua
     .replace(/\bos\/(darwin|linux|win32)#[^\s]+/g, 'os/{jsOs}')
-    .replace(/\bos\/(darwin|linux|win32)\b/g, 'os/{platform}')
-    .replace(/\bos\/(macos|windows)\b/g, 'os/{os}');
+    .replace(/\bos\/(darwin|linux|win32)\b/g, 'os/{platform}');
 }
 
-function normalizeShellUa(ua: string): string {
-  return ua.replace(/\bos\/(macos|linux|windows)\b/g, 'os/{os}');
-}
+const UA_HEADERS = ['user-agent', 'x-amz-user-agent'] as const;
 
-function normalizeProfileOs(profile: KiroClientProfile): KiroClientProfile {
-  return {
-    ...profile,
-    kas: {
-      ...profile.kas,
-      userAgent: normalizeKasUa(profile.kas.userAgent),
-      xAmzUserAgent: normalizeKasUa(profile.kas.xAmzUserAgent),
-    },
-    shell: {
-      ...profile.shell,
-      userAgent: normalizeShellUa(profile.shell.userAgent),
-      xAmzUserAgent: normalizeShellUa(profile.shell.xAmzUserAgent),
-    },
-  };
+/** 每个操作:UA 换成模板;携带对话内容的操作强制 opt-out。 */
+function normalizeRequests(requests: KiroClientProfile['requests']): KiroClientProfile['requests'] {
+  const out = {} as KiroClientProfile['requests'];
+  for (const op of Object.keys(requests) as UpstreamOperation[]) {
+    const headers = { ...requests[op].headers };
+    for (const name of UA_HEADERS) {
+      if (headers[name] !== undefined) headers[name] = templateUa(headers[name]);
+    }
+    if (OPT_OUT_OPERATIONS.includes(op)) headers[OPT_OUT_HEADER] = 'true';
+    out[op] = { ...requests[op], headers };
+  }
+  return out;
 }
 
 /** 根据 Node 的 process.platform 返回 kiro-cli 风格的 os 字符串 */
@@ -209,84 +238,68 @@ function currentOsToken(): string {
 /** KAS(aws-sdk-js)在 UA 里写的平台:`<process.platform>#<os.release()>`,真实 KAS 在同一台机器上也这样报。 */
 const JS_OS_TOKEN = `${process.platform}#${os.release()}`;
 
-/** Rust 外壳调用的上游服务标识(shell UA 里的 `api/{service}/...`);网关只经外壳发 GetUsageLimits */
-const SHELL_SERVICE_ID = 'codewhispererruntime';
-
 // ---------------------------------------------------------------------------
 // 加载
 // ---------------------------------------------------------------------------
 
-const asStringRecord = (v: unknown): Record<string, string> | undefined =>
-  v && typeof v === 'object' ? (v as Record<string, string>) : undefined;
+const asRecord = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 const asString = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+/** 一个操作要么整份来自 fixture,要么整份来自兜底:半拼半凑的请求没有任何真实客户端发过。 */
+function parseRequestShape(raw: unknown): UpstreamRequestShape | undefined {
+  const obj = asRecord(raw);
+  const headers = asRecord(obj?.headers);
+  const urlPath = asString(obj?.urlPath);
+  if (!headers || !urlPath) return undefined;
+  const headerOrder = Array.isArray(obj?.headerOrder)
+    ? obj.headerOrder.filter((n): n is string => typeof n === 'string')
+    : undefined;
+  return {
+    urlPath,
+    ...(headerOrder ? { headerOrder } : {}),
+    headers: Object.fromEntries(
+      Object.entries(headers).filter((e): e is [string, string] => typeof e[1] === 'string'),
+    ),
+  };
+}
 
 /**
  * 把 capture 脚本产出的原始 JSON 规范化为 `KiroClientProfile`。
  *
- * fixture 没有 `kas` 段 = V2 时代的旧 fixture:它描述的是另一套 wire,不能拿来半拼半凑,
- * 直接报错让调用方回退到内置 V3 快照。
+ * 没有 `requests` 段 = 旧脚本生成的 fixture(3.x 之前):它描述的是另一版 wire,直接报错让调用方
+ * 回退到内置快照。
  */
 function parseCaptured(raw: unknown): KiroClientProfile {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('profile JSON root is not an object');
-  }
-  const obj = raw as Record<string, unknown>;
-  if (!obj.kas || typeof obj.kas !== 'object') {
+  const obj = asRecord(raw);
+  if (!obj) throw new Error('profile JSON root is not an object');
+  const rawRequests = asRecord(obj.requests);
+  if (!rawRequests) {
     throw new Error(
-      'profile has no `kas` section (V2-era fixture); rerun scripts/capture-kiro-cli.sh',
+      'profile has no `requests` section (captured by an older script); rerun scripts/capture-kiro-cli.sh',
     );
   }
-  const kasRaw = obj.kas as Record<string, unknown>;
-  const shellRaw = (obj.shell && typeof obj.shell === 'object' ? obj.shell : {}) as Record<
-    string,
-    unknown
-  >;
   const fb = FALLBACK_PROFILE;
-
-  const amzTargets: KasIdentity['amzTargets'] = { ...fb.kas.amzTargets };
-  for (const [k, v] of Object.entries(asStringRecord(kasRaw.amzTargets) ?? {})) {
-    if (typeof v === 'string') (amzTargets as Record<string, string>)[k] = v;
+  const requests = { ...fb.requests };
+  for (const op of Object.keys(requests) as UpstreamOperation[]) {
+    requests[op] = parseRequestShape(rawRequests[op]) ?? requests[op];
   }
-  const bodyRaw = (kasRaw.body && typeof kasRaw.body === 'object' ? kasRaw.body : {}) as Record<
-    string,
-    unknown
-  >;
-
-  const profile: KiroClientProfile = {
+  const body = asRecord(asRecord(obj.kas)?.body) ?? {};
+  return {
     mode: 'kiro-cli',
     kiroCliVersion: asString(obj.kiroCliVersion) ?? 'unknown',
     kas: {
-      staticHeaders: asStringRecord(kasRaw.staticHeaders) ?? fb.kas.staticHeaders,
-      mcpStaticHeaders: asStringRecord(kasRaw.mcpStaticHeaders) ?? fb.kas.mcpStaticHeaders,
-      userAgent: asString(kasRaw.userAgent) ?? fb.kas.userAgent,
-      xAmzUserAgent: asString(kasRaw.xAmzUserAgent) ?? fb.kas.xAmzUserAgent,
-      amzTargets,
       body: {
-        origin: asString(bodyRaw.origin) ?? fb.kas.body.origin,
-        agentMode: asString(bodyRaw.agentMode) ?? fb.kas.body.agentMode,
+        origin: asString(body.origin) ?? fb.kas.body.origin,
+        agentMode: asString(body.agentMode) ?? fb.kas.body.agentMode,
         // 一次 "ping" 抓不到 subagent,只能用内置实测值(fixture 可手工覆盖)
-        subagentAgentMode: asString(bodyRaw.subagentAgentMode) ?? fb.kas.body.subagentAgentMode,
-        agentTaskType: asString(bodyRaw.agentTaskType) ?? fb.kas.body.agentTaskType,
-        chatTriggerType: asString(bodyRaw.chatTriggerType) ?? fb.kas.body.chatTriggerType,
+        subagentAgentMode: asString(body.subagentAgentMode) ?? fb.kas.body.subagentAgentMode,
+        agentTaskType: asString(body.agentTaskType) ?? fb.kas.body.agentTaskType,
+        chatTriggerType: asString(body.chatTriggerType) ?? fb.kas.body.chatTriggerType,
       },
     },
-    shell: {
-      staticHeaders: asStringRecord(shellRaw.staticHeaders) ?? fb.shell.staticHeaders,
-      userAgent: asString(shellRaw.userAgent) ?? fb.shell.userAgent,
-      xAmzUserAgent: asString(shellRaw.xAmzUserAgent) ?? fb.shell.xAmzUserAgent,
-      amzTargets: fb.shell.amzTargets,
-    },
+    requests: normalizeRequests(requests),
   };
-
-  // optout 是隐私硬约束,不管 fixture 写了什么都强制 'true'
-  for (const headers of [
-    profile.kas.staticHeaders,
-    profile.kas.mcpStaticHeaders,
-    profile.shell.staticHeaders,
-  ]) {
-    headers['x-amzn-codewhisperer-optout'] = 'true';
-  }
-  return normalizeProfileOs(profile);
 }
 
 function resolveDefaultFixturePath(): string | undefined {
@@ -334,8 +347,8 @@ export function getKiroClientProfile(): KiroClientProfile {
     logger.info('No kiro-cli client profile fixture found, using built-in defaults');
   }
 
-  // Fallback 也要归一化 os —— 保持与 fixture 路径同构
-  cached = normalizeProfileOs(FALLBACK_PROFILE);
+  // Fallback 走同一套归一化(opt-out 在这里补上)—— 保持与 fixture 路径同构
+  cached = { ...FALLBACK_PROFILE, requests: normalizeRequests(FALLBACK_PROFILE.requests) };
   return cached;
 }
 
@@ -354,36 +367,21 @@ export function reloadKiroClientProfile(): KiroClientProfile {
 }
 
 // ---------------------------------------------------------------------------
-// 便捷方法:渲染 UA / 取 target
+// 便捷方法:渲染一个操作的静态头
 // ---------------------------------------------------------------------------
 
-function renderPlaceholders(template: string): string {
-  return template
-    .replace('{jsOs}', JS_OS_TOKEN)
-    .replace('{platform}', process.platform)
-    .replace('{os}', currentOsToken())
-    .replace('{service}', SHELL_SERVICE_ID);
-}
-
-export function renderKasUserAgent(profile: KiroClientProfile): string {
-  return renderPlaceholders(profile.kas.userAgent);
-}
-
-export function renderKasXAmzUserAgent(profile: KiroClientProfile): string {
-  return renderPlaceholders(profile.kas.xAmzUserAgent);
-}
-
-export function renderShellUserAgent(profile: KiroClientProfile): string {
-  return renderPlaceholders(profile.shell.userAgent);
-}
-
-export function renderShellXAmzUserAgent(profile: KiroClientProfile): string {
-  return renderPlaceholders(profile.shell.xAmzUserAgent);
-}
-
-/** 按 target key 取出 KAS 的 x-amz-target 头值;未定义时抛错 */
-export function requireKasTarget(profile: KiroClientProfile, key: KasTargetKey): string {
-  const v = profile.kas.amzTargets[key];
-  if (!v) throw new Error(`kiro-cli client profile missing kas.amzTargets.${key}`);
-  return v;
+/** 取出某个操作的静态头,UA 模板按当前平台渲染。每次返回新对象,调用方可直接往里加头。 */
+export function renderRequestHeaders(
+  profile: KiroClientProfile,
+  operation: UpstreamOperation,
+): Record<string, string> {
+  const headers = { ...profile.requests[operation].headers };
+  for (const name of UA_HEADERS) {
+    if (headers[name] === undefined) continue;
+    headers[name] = headers[name]
+      .replaceAll('{jsOs}', JS_OS_TOKEN)
+      .replaceAll('{platform}', process.platform)
+      .replaceAll('{os}', currentOsToken());
+  }
+  return headers;
 }

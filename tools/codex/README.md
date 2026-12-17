@@ -41,7 +41,7 @@
 
 | 形态 | 触发 | 验证版本 |
 |---|---|---|
-| code mode + `functions` / `collaboration` namespace | 认识的模型名(`gpt-5.6-sol`) | 0.156.1(最近一次)、0.153.4 |
+| code mode + `functions` / `collaboration` namespace | 认识的模型名(`gpt-5.6-sol`) | 0.178.0(最近一次)、0.156.1、0.153.4 |
 | code mode 扁平工具 | 同上,0.147 之前 | 0.144.4 / 0.146.0 |
 | 顶层 `tools` fallback | 不认识的模型名(`gpt-5-codex` / `o3`) | 0.144.4 / 0.146.0 |
 

@@ -47,10 +47,10 @@
  * Hook-shaped fields on `RetryableRequest`:
  *
  * - `label`         — free-form string for log correlation
- * - `buildUrl`      — per-credential URL (region-dependent host; every KAS call POSTs to `/`)
- * - `buildHeaders`  — per-operation headers (GAR / MCP differ in static set and target)
- * - `kiroAttemptHeader` — whether `x-kiro-attempt` is sent (KAS omits it on InvokeMCP)
- * - `transformBody` — request body shaping (both inject profileArn into the body)
+ * - `operation`     — everything fixed per upstream operation (`operation-request.ts`)
+ * - `buildHost`     — region-dependent host
+ * - `extraHeaders`  — headers that vary per request (session mode, profileArn)
+ * - `transformBody` — request body shaping (profileArn, session mode, CreateResponse encoding)
  * - `axiosConfig`   — response type (json / arraybuffer / stream) and extras
  * - `readErrorBody` — how to drain the response body into a string for
  *                     classification (streams need chunk concatenation,
@@ -68,8 +68,10 @@ import type { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 
 import { getLogger } from '../shared/logger.js';
+import type { UpstreamOperation } from './client-profile.js';
 import type { KiroCredentials } from './model/credentials.js';
 import { stripReasoningContent } from './model/requests/kiro.js';
+import { operationRequest, RETRY_HEADERS, type RetryHeaderOptions } from './operation-request.js';
 import {
   classifyErrorBody,
   isBearerTokenInvalidBody,
@@ -87,19 +89,10 @@ export interface RetryableRequest {
   label: string;
   /** Pre-transformed request body (same shape across all attempts). */
   body: string;
-  /** Build the full URL for this request given the current credentials. */
-  buildUrl(credentials: KiroCredentials): string;
-  /**
-   * Build the request headers given credentials, bearer token, and host. A `false` value
-   * suppresses a header axios would otherwise add by default (`accept` / `accept-encoding`).
-   */
-  buildHeaders(
-    credentials: KiroCredentials,
-    token: string,
-    host: string,
-  ): Record<string, string | false>;
-  /** `x-kiro-attempt` on every attempt (default true). KAS omits it on InvokeMCP. */
-  kiroAttemptHeader?: boolean;
+  /** Selects URL path, static headers, header order and retry headers (`operation-request.ts`). */
+  operation: UpstreamOperation;
+  /** Headers of this operation that depend on the request (session mode, profileArn). */
+  extraHeaders?(credentials: KiroCredentials): Record<string, string>;
   /** Transform the body just before sending (e.g. inject profileArn). */
   transformBody(body: string, credentials: KiroCredentials): string;
   /** Extra axios config merged onto the base config (timeout, responseType, etc.). */
@@ -111,7 +104,7 @@ export interface RetryableRequest {
 }
 
 /**
- * kiro-cli 声明的最大 attempt 数。2.21.1 实测两条头都写 `max=3`,形态是 3 轮外层
+ * kiro-cli 声明的最大 attempt 数。实测两条头都写 `max=3`,形态是 3 轮外层
  * × 3 次内层:**外层**换新 invocation-id、attempt 归 1,内层共用同一个 id 递增。
  * 网关这边空流重试(`stream-handler.ts`)每次重走 `execute()` = 外层;`execute()`
  * 内部的 401 force-refresh = 内层。
@@ -124,33 +117,23 @@ const SDK_TTL_MS = 3_600_000;
 /** `YYYYMMDDTHHMMSSZ`(ISO8601 basic,UTC):从 `toISOString()` 去掉 `-` `:` 与毫秒。 */
 const ISO_BASIC_STRIP = /[-:]|\.\d{3}/g;
 
-/** 调用方与默认形态不同的地方(单次调用的端点、不发 Kiro 自定义头的端点)。 */
-export interface RetryHeaderOptions {
-  /** 声明给上游的最大 attempt 数。默认 `KIRO_MAX_ATTEMPTS`。 */
-  maxAttempts?: number;
-  /**
-   * 是否发 `x-kiro-attempt`。默认发。⚠ 置 false 不是风格选择:那是 Kiro 自定义头,
-   * 只在**抓到过**的端点上发——没有抓包证据就加,等于凭空改变客户端画像。
-   */
-  kiroAttemptHeader?: boolean;
-}
-
 /**
  * 注入 kiro-cli 的重试头。**格式的唯一 owner**:`attempt=N; max=M` 的拼法、第 2 次
- * 起才出现的 `ttl=`、以及 `x-kiro-attempt` 的分隔符差异(`;` 无空格)全在这里,别在
+ * 起才出现的 `ttl=`、以及 `x-amzn-kiro-attempt` 的分隔符差异(`;` 无空格)全在这里,别在
  * 调用点手写字面量:同一份 wire 语法散在多处,改一处就漂移。
  *
- * ⚠ 也别放进 `provider.ts` 的 `buildHeaders`:它每个 attempt 调一次,在那里生成 uuid 会让
+ * ⚠ 也别放进 `operationRequest`:它每个 attempt 调一次,在那里生成 uuid 会让
  * 上游看到的每次重试都成了「attempt=1 的全新请求」。invocation-id 的生命周期属于**调用方**
  * (一次 `execute()` = 一次逻辑调用),所以它是参数而不是本函数生成的。
  *
- * 2.21.1 实测形态(`scripts/capture-kiro-cli.sh` 抓包):
+ * 3.11.1 实测形态(`scripts/capture-kiro-cli.sh` 抓包):
  * ```
  * amz-sdk-invocation-id: <uuid>                      # 同一逻辑调用的所有 attempt 共用
  * amz-sdk-request:       attempt=1; max=3            # 首次
  * amz-sdk-request:       ttl=20260906T054900Z; attempt=2; max=3   # 第 2 次起多出 ttl
- * x-kiro-attempt:        2;max=3                     # 2.21.1 新增的 Kiro 自定义头
+ * x-amzn-kiro-attempt:   2;max=3                     # 3.x 起的名字;2.x 叫 x-kiro-attempt
  * ```
+ * 各操作带哪几个见 `RETRY_HEADERS`(`operation-request.ts`)。
  */
 export function applyRetryHeaders(
   headers: Record<string, string | false>,
@@ -159,13 +142,15 @@ export function applyRetryHeaders(
   opts: RetryHeaderOptions = {},
 ): void {
   const max = opts.maxAttempts ?? KIRO_MAX_ATTEMPTS;
-  headers['amz-sdk-invocation-id'] = invocationId;
-  const ttl =
-    attempt > 1
-      ? `ttl=${new Date(Date.now() + SDK_TTL_MS).toISOString().replace(ISO_BASIC_STRIP, '')}; `
-      : '';
-  headers['amz-sdk-request'] = `${ttl}attempt=${attempt}; max=${max}`;
-  if (opts.kiroAttemptHeader !== false) headers['x-kiro-attempt'] = `${attempt};max=${max}`;
+  if (opts.sdkHeaders !== false) {
+    headers['amz-sdk-invocation-id'] = invocationId;
+    const ttl =
+      attempt > 1
+        ? `ttl=${new Date(Date.now() + SDK_TTL_MS).toISOString().replace(ISO_BASIC_STRIP, '')}; `
+        : '';
+    headers['amz-sdk-request'] = `${ttl}attempt=${attempt}; max=${max}`;
+  }
+  if (opts.kiroAttemptHeader !== false) headers['x-amzn-kiro-attempt'] = `${attempt};max=${max}`;
 }
 
 export class RetryExecutor {
@@ -199,12 +184,10 @@ export class RetryExecutor {
     while (true) {
       const ctx = await this.tokenManager.acquireContext();
 
-      const url = req.buildUrl(ctx.credentials);
       const host = req.buildHost(ctx.credentials);
-      const headers = req.buildHeaders(ctx.credentials, ctx.token, host);
-      applyRetryHeaders(headers, invocationId, ++attempt, {
-        kiroAttemptHeader: req.kiroAttemptHeader,
-      });
+      const { url, headers, transport } = operationRequest(req.operation, host, ctx.token);
+      Object.assign(headers, req.extraHeaders?.(ctx.credentials));
+      applyRetryHeaders(headers, invocationId, ++attempt, RETRY_HEADERS[req.operation]);
       const body = req.transformBody(req.body, ctx.credentials);
 
       log.debug({ msg: 'calling Kiro API', url, type: req.label });
@@ -216,6 +199,7 @@ export class RetryExecutor {
           headers,
           validateStatus: () => true,
           transformRequest: [(data: unknown) => data],
+          transport,
           ...req.axiosConfig,
         });
       } catch (e: unknown) {
@@ -302,7 +286,7 @@ export class RetryExecutor {
       // 429 — rate limited. Forward verbatim with Retry-After so the
       // downstream client can apply HTTP-standard backoff.
       if (status === 429) {
-        const retryAfterSeconds = parseRetryAfter(response.headers['retry-after']);
+        const retryAfterSeconds = retryAfterFromHeaders(response.headers);
         log.warn({
           msg: 'API request failed (rate limited)',
           type: req.label,
@@ -325,7 +309,7 @@ export class RetryExecutor {
       // ships one). The mapper decides which downstream status to use:
       // 408/503/504 pass through, the rest become 502.
       if (status === 408 || (status >= 500 && status < 600)) {
-        const retryAfterSeconds = parseRetryAfter(response.headers['retry-after']);
+        const retryAfterSeconds = retryAfterFromHeaders(response.headers);
 
         // A 5xx whose body *names* model-capacity shortage is not an unknown
         // failure state — it's the same condition upstream also reports as
@@ -434,4 +418,17 @@ export function parseRetryAfter(raw: string | string[] | undefined): number | un
     return deltaMs > 0 ? Math.ceil(deltaMs / 1000) : 0;
   }
   return undefined;
+}
+
+/**
+ * Upstream's wait hint, in seconds. Kiro's own `x-amzn-kiro-ratelimit-retry-after` is a millisecond
+ * count and wins over the standard `Retry-After` (same precedence as KAS).
+ */
+export function retryAfterFromHeaders(headers: AxiosResponse['headers']): number | undefined {
+  const kiroMs = headers['x-amzn-kiro-ratelimit-retry-after'];
+  if (typeof kiroMs === 'string' && kiroMs.trim() !== '') {
+    const ms = Number(kiroMs);
+    if (Number.isFinite(ms) && ms >= 0) return Math.ceil(ms / 1000);
+  }
+  return parseRetryAfter(headers['retry-after']);
 }

@@ -94,7 +94,7 @@ Kiro wire 只有消息级 `images[]`;`toolResults[].content` 塞 `{image}` 上�
 
 ### GPT context window 随上游漂移
 
-`usage.input_tokens` = `contextUsageEvent.contextUsagePercentage` × `getContextWindowSize()`。上游改窗口不报错、只缩放:分母偏小就低报,偏大就高报。默认 `DEFAULT_GPT_CONTEXT_WINDOW`(922000,与 `ListAvailableModels` 的 `maxInputTokens` 一致);还停在 272K 的账号设 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW=272000`。
+`usage.input_tokens` = `contextUsageEvent.contextUsagePercentage` × `getContextWindowSize()`。上游改窗口不报错、只缩放:分母偏小就低报,偏大就高报。默认 `DEFAULT_GPT_CONTEXT_WINDOW`(986000,与 `ListAvailableModels` 的 `maxInputTokens` 一致;此前是 922000);还停在 272K 的账号设 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW=272000`。
 
 后果直通计费:Kiro 对 >272K 的请求整单按双倍档计(命中部分也翻倍,见「GPT credit 锚定与缓存反演」)。Codex 不读网关上报的窗口,只拿 `input_tokens` 比内置常量(gpt-5.6-sol 为 272000 × 0.95 = 258,400)决定何时压缩:上报准确时恰在双倍线下方压缩;低报会让真实上下文远超 272K、整段会话落双倍档;高报则提前压缩。这个余量依赖客户端常量不变,客户端若抬到 1M,须在客户端侧 pin `model_context_window`。
 
@@ -116,14 +116,14 @@ GPT 的缓存折扣按 `conversationId` 给(Claude 按内容寻址、与 id 无�
 |---|---|
 | `conversationId` | 顶层会话 `sess_<uuid>`,一个会话一个,`--resume` 不变;子会话是裸 UUID |
 | `rootConversationId` | 主会话等于自己;subagent 指向父会话 |
-| `agentContinuationId` | 一个用户轮次一个,轮内工具往返不变;子 agent 结果回到父会话时也不变 |
-| 顶层 `agentMode` | 主会话 `vibe`;`invoke_sub_agent` 的子会话为子 agent 的模式(`general-task-execution`) |
-| subagent | 独立会话:自己的 id 与 acid + 上面的 root / agentMode;结果以父会话的 tool result 返回 |
+| `agentContinuationId` | 一个用户轮次一个,轮内工具往返不变 |
+| 顶层 `agentMode` | 主会话 `vibe`,账号开了 `vibe_to_default_v2_routing_enabled` 时是 `default-v2`(见「kiro-cli V3(KAS)的 wire」);`invoke_sub_agent` 的子会话为子 agent 的模式(`general-task-execution`) |
+| subagent | 独立会话:自己的 id 与 acid + 上面的 root / agentMode;结果以父会话的 tool result 返回,后台 subagent(3.11.1)则是一条 `[JOB NOTIFICATION]` 开头的新 user 消息、换新 acid |
 
 - 客户端会话键:Chat / Responses 读 `prompt_cache_key`,Messages 读 `metadata.user_id` 里的 session;都没有时每请求随机。轮次由消息结构推出(`userTurnKey`:不含 tool_result 的 user 连串算一轮,夹在 tool_result 里的 reminder 不算;键 = 序号 + 本轮输入文本,上下文压缩时不复用旧 id)。
 - Codex subagent:父子共用 `prompt_cache_key`,线程身份只在 `thread-id` 头里;与 key 不同的 `thread-id` 按 subagent 会话映射(`responsesSession`)。子线程首个请求冷启动是 KAS 形态的必然,别为省它让父子共用 id。
 - Claude Code subagent:与主线程共用 session,只多带 `x-claude-code-agent-id`;会话键 = session + agent-id,root 指主线程。客户端原始 session id 不上送。
-- Codex 的 `<subagent_notification>` 不开新轮次:它紧跟 `wait` 的工具输出以 user 消息出现,kiro-cli 里同一时刻是 tool result、acid 不变,所以 Responses 适配层把它并进前一条工具结果(只认「整条都是通知 + 前一条是工具输出」);这条约定不进 Messages / Chat 共用的轮次规则。守卫 `test/openai/responses/subagent-notification.test.ts`。
+- Codex 的 `<subagent_notification>` 不开新轮次:它紧跟 `wait` 的工具输出以 user 消息出现,对应 KAS 阻塞式 subagent 的 tool result、acid 不变,所以 Responses 适配层把它并进前一条工具结果(只认「整条都是通知 + 前一条是工具输出」);这条约定不进 Messages / Chat 共用的轮次规则。守卫 `test/openai/responses/subagent-notification.test.ts`。
 - 缓存作用域:GPT 同一 id 下插入别的对话或旁路请求不挤占已有前缀,换 id 完全不命中;Claude 缓存与 id 无关。所以 Chat 的 `prompt_cache_key` 按 OpenAI 语义直接当缓存分组;Claude Code 的旁路请求(标题生成等)与主线程共用 session id 无影响,网关也不做 kiro-cli 那层标题子会话映射。
 - 会话隔离不靠 id:上游不按 conversationId 存历史,同 id 下不带历史的新对话问不出旧内容;并发在途也不串。
 - 复跑 `test/manual/session-isolation-live.mjs`、`session-concurrency-live.mjs`、`cache-scope-probe.ts`;守卫 `test/claude/converter-conversation-identity.test.ts` + `test/openai/responses/reasoning-roundtrip.test.ts`。
@@ -133,8 +133,9 @@ GPT 的缓存折扣按 `conversationId` 给(Claude 按内容寻址、与 id 无�
 KAS 每轮把上一轮推理放回 history 的 `reasoningContent`(GPT 也是 `{reasoningText:{text:"...",signature}}`)。网关把 Kiro 形态装进信封(`claude/reasoning-envelope.ts`),经客户端能原样带回的不透明通道往返:
 
 - **Responses**:客户端声明 `include:["reasoning.encrypted_content"]` 时放在 reasoning item 的 `encrypted_content`(Codex 默认声明);Claude 的签名推理同样走这里。
-- **Messages**:GPT 推理以 `redacted_thinking` 块下发(data = 信封),converter 解开还原;外来的 `redacted_thinking` 原样透传,其它模型签发的丢弃。Responses 带回的信封也转成 `redacted_thinking` 交给同一个 converter,还原只有这一处。
+- **Messages**:GPT / ergo 的不透明推理以 `redacted_thinking` 块下发(data = 信封),converter 解开还原。**只在这条消息带工具调用时下发**:Claude Code 把每个块当成一条 assistant 消息、取最后一条的文本作 `claude -p` 的 result,纯文本答复后面再跟一个块,result 就成空串(`is_error:false`,退出码 0);外来的 `redacted_thinking` 原样透传,其它模型签发的丢弃。Responses 带回的信封也转成 `redacted_thinking` 交给同一个 converter,还原只有这一处。
 - **Chat**:没有对应通道,不回传。
+- ergo 的推理帧分两种:不带签名的是明文摘要,照常作 thinking 展示;带签名的只进信封(`opaqueReasoningMode`)。
 - GPT 推理帧在 tool_use 之后、响应末尾才到,块 / item 只能排在已发内容之后;回程靠 `mergeAssistantMessages` 合并。
 - 信封(`k2c.r2.` + JSON)绑定上游 modelId,换模型不回传;认不出的密文一律丢弃。网关不存推理状态。
 - GPT 签名上游不校验、回传与否 credit 无差别,回传的意义是对齐 KAS;Claude 签名严格校验(失效走剥离重试)。
@@ -161,7 +162,7 @@ code mode 的 `additional_tools` 里没有 `web_search`;fallback 形态发的 `{
 
 Kiro 不在 usage 里给缓存字段,折扣只落在 credits 上。GPT 计费公式:`credits = 倍率 × [k_in·(未命中 + 0.1·命中) + k_out·输出]`,`k_in = 1.6584e-5`、`k_out/k_in = 6.66`(公开价同比),倍率 = 上游 rateMultiplier。命中 = 同 conversationId 里此前请求的前缀(另有约 7 token 固定尾巴不进缓存);换 conversationId 发同样内容与冷请求逐位相同。
 
-plugin-derived 据此反演(`gptCacheDerivedBreakdown`):按隐藏推理 = 0 解命中数,推理成本被计入未命中,所以推理只会让 `cache_read` 低估。成本锚定 `credits×0.04`(× multiplier),status `gpt_credit_anchored`。**绝不给 GPT 填 `CLAUDE_PRICE_USD_PER_TOK`**:Claude 的系数与缓存比例(0.5276)不同,分流必须在价格表查询之前。
+plugin-derived 据此反演(`creditAnchoredBreakdown`,ergo 共用、系数不同,status `credit_anchored`,见「支持哪些模型」):按隐藏推理 = 0 解命中数,推理成本被计入未命中,所以推理只会让 `cache_read` 低估。成本锚定 `credits×0.04`(× multiplier),status `gpt_credit_anchored`。**绝不给 GPT 填 `CLAUDE_PRICE_USD_PER_TOK`**:Claude 的系数与缓存比例(0.5276)不同,分流必须在价格表查询之前。
 
 - `kiro.inputTokens` 含本次输出(contextUsage 是生成之后的占用,Claude 与 GPT 相同)。GPT 反演先减可见输出;网关对所有模型上报的 `input_tokens` 目前都含输出。
 - 误差全在可见输出估算:代入真实输出时公式只差约 −24 token 固定偏移;`estimateOutputTokens` 是字符启发式,误差经 `(k_out/k_in − 1)/0.9 ≈ 6.3` 倍放大——估少则少报命中,估多则冷请求也虚报命中。隐藏推理同理低估约 6.3 × 推理 token。复跑 `test/manual/gpt-cache-derive-live.mjs`。
@@ -205,32 +206,51 @@ plugin-derived 据此反演(`gptCacheDerivedBreakdown`):按隐藏推理 = 0 解�
 
 ### kiro-cli 自己怎么处理 5xx / 429 / 400
 
-500/502/503 → 共 9 次(SDK 内层 3 次带抖动退避 × 应用层外层 3 轮);429 → 3 次,不走内层重试,间隔严格等于 `Retry-After`;400 → 不重试。网关对瞬时故障一次都不重试、原样透传(见 `retry-executor.ts` 头注释 + 「跨模型对照」),瞬时 5xx 上的体感差距全在于此。仅有两个语义重试各一次:401 换 token、400 `THINKING_SIGNATURE_INVALID` 剥掉 `reasoningContent`。探针 `kiro-cli-probe.ts`。
+3.11.1 的 GAR 实测:503 → 共 3 次(同一 invocation-id、`x-amzn-kiro-attempt` 递增,带抖动退避);429 → 3 次,间隔等于 `Retry-After`;400 → 不重试。会话标题那条旁路请求只发一次(`max=1`)。网关对瞬时故障一次都不重试、原样透传(见 `retry-executor.ts` 头注释 + 「跨模型对照」),瞬时 5xx 上的体感差距全在于此。仅有两个语义重试各一次:401 换 token、400 `THINKING_SIGNATURE_INVALID` 剥掉 `reasoningContent`。探针 `kiro-cli-probe.ts`。
 
 ### kiro-cli V3(KAS)的 wire
 
-网关只模拟 kiro-cli `chat --v3` 交互会话一套 wire:对话、工具、subagent 由 KAS(kiro-cli 内嵌的 Node 进程 `@kiro/agent`)发;登录、OIDC 刷新、GetUsageLimits 由 Rust 外壳发。profile 因此分 `kas` / `shell` 两个身份(`kiro/client-profile.ts`)。与 V2 的差异:
+网关只模拟 kiro-cli `chat --v3` 交互会话一套 wire:对话、工具、subagent 由 KAS(kiro-cli 内嵌的 Node 进程 `@kiro/agent`)发;登录、OIDC 刷新、GetUsageLimits 由 Rust 外壳发。各操作的 UA 指标位、附加头、头的先后与大小写都不同,fixture 因此按**上游操作**存(`requests.<操作>`),网关原样使用。V2(Rust 引擎)的 target、REST 路径、`accept*` 头、`envState` / `messageId` 不得回流。
 
-| 项 | V2(Rust 引擎,不得回流) | V3(KAS,网关现行) |
+**对话有两条 API**,由上游按账号下发的功能开关决定(`GetFeatureConfiguration`,键是加盐 sha256;选路规则与刷新节奏见 `kiro/feature-config.ts` 头注释):
+
+| 项 | GenerateAssistantResponse(GAR) | CreateResponse |
 |---|---|---|
-| target / 路径 | `AmazonCodeWhispererStreamingService.*`,REST 路径 | `KiroRuntimeService.GenerateAssistantResponse` / `.InvokeMCP`,同 host 路径 `/` |
-| UA | `aws-sdk-rust/… api/codewhispererstreaming/…` | `aws-sdk-js/1.0.0 ua/2.1 os/<platform>#<release> lang/js md/nodejs#… api/kiroruntime#1.0.0 m/N KiroCLI/<ver> KAS/<ver> os/<platform> md/appVersion-<ver> app/AmazonQ-For-CLI acp-client/kiro-cli` |
-| 头 | accept、accept-encoding | 无这两个;GAR 多 `x-amzn-kiro-client-attribution: kiro-cli`;都带 `connection: keep-alive` |
-| body | 每条 user 带 `envState`、assistant 带 `messageId` | 顶层 `agentMode`、`sess_` id + `rootConversationId`;无 envState / messageId,空集合不发。`origin: KIRO_CLI` 两者相同 |
+| 路径 / 响应 | `POST /` + `x-amz-target`,AWS event-stream | `POST /v1/responses`,SSE |
+| UA | `aws-sdk-js/… KiroCLI/… KAS/…` + `x-amz-user-agent` | 只有 `KiroCLI/… KAS/…` 客户端标识 |
+| 重试头 | `amz-sdk-*` + `x-amzn-kiro-attempt` | 只有 `x-amzn-kiro-attempt` |
+| 会话模式 / profile | `x-amzn-kiro-mode-identifier` 头 + body `profileArn` | body `metadata["kiro:*"]` + `x-amzn-kiro-profile` 头 |
+| 历史 | `conversationState.history` | `input[]` item,推理在 `encrypted_content` |
 
-- 与 KAS 唯一有意的偏离:system 折进首条 user,不造 `assistant:"I will follow these instructions."`(见「注入文本」);KAS 自己的 `You are Kiro…` 人设不发。同一 prompt 下网关与 KAS 的 GAR body 结构逐键一致。
+- converter 只产 GAR 形态的 body,`kiro/create-response/` 在发送前转换、把 SSE 解回同一种 Kiro 事件帧(按响应 content-type 选解码器,`parser/upstream-decoder.ts`),`claude/` 与 `openai/` 不感知走的哪条。错误体也先归一成 GAR 形态再分类。
+- CreateResponse 不是 OpenAI 的 Responses:`instructions` 上游拒收,system 照旧折进首条 user;`function_call_output` 没有 status 字段。
+- `default-v2` 主会话在 KAS 里算 auxiliary 调用,所以要 `create_response_api` 与 `create_response_api_auxiliary` 两个开关都开才走 CreateResponse;只看前一个会选错路。
+- **头的先后与大小写、body 的键序**都照 KAS(`kiro/wire-order.ts`)。axios 会合并并规范化头,只有自带 `transport` 才改得动;KAS 的 SDK 按 schema 成员顺序序列化 body,不按对象书写顺序。
+- 有意的偏离只有四处:system 折进首条 user,不造 `assistant:"I will follow these instructions."`(见「注入文本」);KAS 自己的 `You are Kiro…` 人设不发;GAR 与 InvokeMCP 也带 `x-amzn-codewhisperer-optout: true`(3.11.1 抓包只有 CreateResponse 带,隐私硬约束优先);请求间隔与旁路请求(会话标题、工具表预检)不模拟。
 - axios 会自动补 `accept` / `accept-encoding`,header 值置 `false` 才压得住(`SUPPRESS_AXIOS_DEFAULTS`)。
+- 按操作固定的发送参数(URL、静态头、头序、重试头)只从 `kiro/operation-request.ts` 取,别在调用点另拼。
 - 交互与非交互是两种客户端身份:非交互(`--no-interactive`)发 `origin: AI_EDITOR`、归因头 `unrecognized`、UA 末尾 `acp-client/kiro-cli-non-interactive`;交互是 `KIRO_CLI`、`kiro-cli`、`acp-client/kiro-cli`。上游按 origin 注入不同的系统前缀、各自缓存。网关流量是交互式 agent,对齐交互身份。
-- 抓包:`scripts/capture-kiro-cli.sh` 在 `script` 伪终端里跑交互式 TUI,stdin 接 keepalive 撑着的管道(TUI 一 EOF 就退出,BSD `script` 不收 FIFO);`--trust-workspace` 只对本次生效。`KIRO_KAS_ENDPOINT` / `KIRO_KAS_CONTROL_PLANE_ENDPOINT` 交互与非交互都认,Rust 外壳靠临时 settings。别用 `KIRO_KAS_SERVER_PATH` 包装器:录出的 UA 是 `KAS/unknown`,不能当画像。
-- 守卫 `test/static/kiro-wire-v3.test.ts`、`test/kiro/provider-v3-wire.test.ts`。
+- 抓包:`scripts/capture-kiro-cli.sh` 在 `script` 伪终端里跑交互式 TUI,两轮(mock 不给开关 → GAR,给开关 → CreateResponse),缺任何一个操作就不写 fixture。会话标题(`agentMode: session-title`)是另一条请求、形态不同,不能当样本。`KIRO_KAS_ENDPOINT` / `KIRO_KAS_CONTROL_PLANE_ENDPOINT` 交互与非交互都认,Rust 外壳靠临时 settings。别用 `KIRO_KAS_SERVER_PATH` 包装器:录出的 UA 是 `KAS/unknown`。
+- 旧脚本生成的 profile(没有 `requests` 段)会被拒绝并回退到内置快照,自带 `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 的部署要用新脚本重抓。
+- 守卫 `test/static/kiro-wire-v3.test.ts`、`test/kiro/{provider-v3-wire,wire-order,feature-config}.test.ts`、`test/kiro/create-response/`。
 
-### 重试头的三个调用点
+### 重试头的调用点
 
-`applyRetryHeaders`(`kiro/retry-executor.ts`)是 `amz-sdk-invocation-id` / `amz-sdk-request` / `x-kiro-attempt` wire 格式的唯一 owner(`attempt=N; max=M`、第 2 次起才有的 `ttl=`、`x-kiro-attempt` 的无空格分隔)。三个调用点差异只走参数:executor(`max=3` + Kiro 头)、OIDC refresh(`max=4`)、`getUsageLimits`(`max=1`,不发 Kiro 头)。后两者故意不接 `RetryExecutor`:它抛 `ProviderError`,而 `/kiro/usage` 与 capability 按 `KiroHttpError` 分流(`translateUsageError`),executor 的 body 分类器也是按 messages 端点设计的。抓包侧同名清单 = `scripts/capture-kiro-cli.sh` 的 `RETRY_HEADERS`(剔出 fixture)。别搬回 `provider.ts` 的 `buildHeaders`:那里每次调用生成新 uuid,每次重试都成了「attempt=1 的全新请求」。一次 `execute()` = 一次逻辑调用(共用 invocation-id、attempt 递增);空流重试每次重走 `execute()` = kiro-cli 的外层重试。
+`applyRetryHeaders`(`kiro/retry-executor.ts`)是 `amz-sdk-invocation-id` / `amz-sdk-request` / `x-amzn-kiro-attempt`(3.x 的名字,2.x 叫 `x-kiro-attempt`)wire 格式的唯一 owner(`attempt=N; max=M`、第 2 次起才有的 `ttl=`、`x-amzn-kiro-attempt` 的无空格分隔)。各操作带哪几个见 `RETRY_HEADERS`(`kiro/operation-request.ts`),守卫 `test/kiro/wire-order.test.ts` 拿它和 fixture 的 `headerOrder` 对照:
+
+| 调用点 | `amz-sdk-*` | `x-amzn-kiro-attempt` | max |
+|---|---|---|---|
+| GAR | 有 | 有 | 3 |
+| CreateResponse | 无 | 有 | 3 |
+| InvokeMCP、`getUsageLimits` | 有 | 无 | 3 |
+| `GetFeatureConfiguration` | 有 | 无 | 1 |
+| OIDC refresh | 有 | 无 | 4 |
+
+后三行里 `getUsageLimits`、`GetFeatureConfiguration`、refresh 故意不接 `RetryExecutor`:它抛 `ProviderError`,而 `/kiro/usage` 与 capability 按 `KiroHttpError` 分流(`translateUsageError`),executor 的 body 分类器也是按 messages 端点设计的。抓包侧同名清单 = `scripts/capture-kiro-cli.sh` 的 `DYNAMIC_HEADERS`(值剔出 fixture,名字留在 `headerOrder`)。别搬进 `operationRequest`:它每个 attempt 调一次,在那里生成 uuid,每次重试都成了「attempt=1 的全新请求」。一次 `execute()` = 一次逻辑调用(共用 invocation-id、attempt 递增);空流重试每次重走 `execute()`。
 
 ### web_search / web_fetch 分别在哪执行
 
-`web_search` → 走上游 `InvokeMCP`(`x-amz-target: KiroRuntimeService.InvokeMCP`、路径 `/`,body 是 JSON-RPC `tools/call` + `{name:'web_search',arguments:{query}}` + `profileArn`,不带 `x-amzn-kiro-profile-arn` 头与 `x-kiro-attempt`),所以网关代为执行(`claude/websearch.ts`);`web_fetch` → 零上游请求,客户端本地抓,网关不实现。网关只旁路「单个、名为 `web_search` 且 type 为 `web_search_YYYYMMDD` 的 hosted 工具」(Claude Code 的独立子请求),同名普通 function 仍交客户端执行。
+`web_search` → 走上游 `InvokeMCP`(`x-amz-target: KiroRuntimeService.InvokeMCP`、路径 `/`,body 是 JSON-RPC `tools/call` + `{name:'web_search',arguments:{query}}` + `profileArn`,不带 `x-amzn-kiro-attempt`;id 是 `web_search_<toolUseId>`),所以网关代为执行(`claude/websearch.ts`);`web_fetch` → 零上游请求,客户端本地抓,网关不实现。KAS 的这个工具由 `tools/list` 下发,给模型看的名字是 `remote_web_search`。网关只旁路「单个、名为 `web_search` 且 type 为 `web_search_YYYYMMDD` 的 hosted 工具」(Claude Code 的独立子请求),同名普通 function 仍交客户端执行。
 
 ### 工具调用往返与图片的 wire 形态
 
@@ -261,14 +281,15 @@ KAS 形态:assistant 侧 `{content, toolUses:[{toolUseId,name,input}], reasoning
   - haiku-5.5:adaptive / disabled(disabled 真关),effort 默认 medium,简单题 adaptive 会直接不思考;
   - opus-4.6:发字段只涨计费、无帧无签名;
   - 非原生模型只认 `<thinking_mode>enabled</thinking_mode><max_thinking_length>N</max_thinking_length>` 前缀,本项目不注入任何前缀,仅作记录。
-- KAS 在客户端没指定时发 schema 的默认 effort(opus-4.7 为 xhigh、opus-5.5 / haiku-5.5 为 medium,其余原生模型为 high;Claude 同时发 `thinking:{type:adaptive}`)。网关照此补默认(`defaultEffort`),只影响不带 thinking / reasoning_effort 的客户端。
+- KAS 在客户端没指定时发 schema 的默认 effort(opus-4.7 为 xhigh、opus-5.5 / haiku-5.5 为 medium,其余原生模型为 high);能开能关的 Claude 模型同时发 `thinking:{type:adaptive}`,常开模型只发 effort。关思考时 effort 照发,xhigh / max 压到 high。网关照此补默认(`defaultEffort`),只影响不带 thinking / reasoning_effort 的客户端。
 - 其它:`ListAvailableModels` 带 `tokenLimits` / `promptCaching` / `refusalFallbackModels`,直打走 KAS 控制面 `management.{region}.kiro.dev`(入口见 `claude-rate-probe.ts` 的 `models` 阶段);`kiro-cli --effort` 与 `/effort` 在非交互和 legacy UI 下不上 wire;Claude Code 的 `thinking.display`、`context_management` 与 beta 头均透传,启动时的 `HEAD /claude/api/hello` 网关 404 不影响。
 
 **本项目的做法**(真相源 `claude/converter.ts`、`claude/types.ts`、`kiro/retry-executor.ts`):
 
 - thinking 只有 adaptive 一种语义:`normalizeThinking` 把 `enabled` 归一成 `adaptive`、丢掉 `budget_tokens`;`resolveEffort` 只看 `output_config.effort`(缺省为模型默认)。
 - 原生模型(`MODELS_WITH_NATIVE_REASONING`)由 `buildAdditionalModelRequestFields` 生成顶层字段,`toKiroRequest` 装配、三个 handler 共用;`display` 透传;sonnet-4.6 的 xhigh 降 high;`max_tokens` 不发(会让小 max_tokens 的客户端在思考阶段被截断);客户端没提 thinking 时同 KAS 补默认。
-- 常开模型(`MODELS_THINKING_ALWAYS_ON`)收到 `disabled`(`between_tools` 已归一成它)按 adaptive + effort low 发(Anthropic 文档对这类模型「关思考」的替代写法;客户端显式 effort 优先),响应照常带 thinking 块。
+- 常开模型(`MODELS_THINKING_ALWAYS_ON`)只发 effort、不发 `thinking.type`(客户端给了 `display` 时例外,上游要求两者同时出现);收到 `disabled`(`between_tools` 已归一成它)时 effort 缺省取 low(客户端显式 effort 优先),响应照常带 thinking 块。
+- 其它 Claude 模型的 `disabled` 发 `{output_config:{effort}, thinking:{type:disabled}}`,effort 封顶 high;GPT 发 `none`。
 - 本轮实际生效的 thinking 只由 `effectiveThinking` 判定,上游字段与响应侧 thinking 通道(`responseThinkingEnabled`)都从它推出;各算各的会让未提 thinking 的流式请求先开一个空 text 块。
 - OpenAI 的 `reasoning_effort` / `reasoning.effort`(`reasoningConfigFromEffort`):`none` → disabled、`minimal` → low、缺省或未知取值按模型默认。OpenAI 两个端点不解析 `-thinking` 后缀;Messages 端点的后缀只开 adaptive(`request-validator.ts`)。
 - 非原生模型不做任何 thinking 控制:不发字段、不注入前缀;`-thinking` 后缀只打开响应侧 legacy `<thinking>` 解码。
@@ -281,6 +302,7 @@ KAS 形态:assistant 侧 `{content, toolUses:[{toolUseId,name,input}], reasoning
 
 `claude/models-catalog.ts` + `mapModel()`。
 
+- **amazon-ergo**:只收文本(图片换成 `UNSUPPORTED_IMAGE_PLACEHOLDER`,warn 一条);推理常开,schema 的 effort 用 pattern 而非 enum 列档位,KAS 因此从不发,网关只在客户端指定时发。计价:未命中输入 3.135e-5 credit/token、命中约 3%、输出约为输入的 3 倍,按 conversationId 命中(换会话不命中),上游会给每个请求加约 4K token 的前缀。大输入连发会触发 429 `kiro:credit_consumption_rate_exceeded`。常数在 plugin-derived `ERGO_*`。
 - **加 GPT 变体同改**:`mapModel` / `MODELS_WITH_NATIVE_REASONING` / claude catalog(openai catalog 复用它)/ plugin-derived `gptVariant`(跨包复制的变体 token)+ `GPT_RATE_MULTIPLIER`(上游 rateMultiplier);context window 按 `isGptModelId` 前缀判定,Claude 一律 1M,都不用改。
 - **加 Claude 模型同改**:`CLAUDE_FAMILIES` / `MODELS_WITH_NATIVE_REASONING` / `MODELS_WITHOUT_XHIGH`(schema 无 xhigh 的才列)/ `DEFAULT_EFFORT_BY_MODEL`(schema 默认不是 high 的才列)/ `MODELS_THINKING_ALWAYS_ON`(schema 的 thinking 没有 disabled 的才列)/ claude catalog / plugin-derived 价格表 + 阈值(漏了不报错、只会 `unknown_model`,守卫 `test/static/derived-price-coverage.test.ts`)。
 - `CLAUDE_FAMILIES` 里是往对应家族加一个上游 id(版本号由 id 解析,有无小数点以 list-models 为准)。表里没有的版本(比最新还新、或夹在已知版本之间)一律 400、不降级;只有没有版本号、或不高于 `RETIRED_VERSION_CEILING`(已下线的 4.5 一代)的写法走家族兜底,兜底是家族最新版本(由表推出)。下线一代时显式抬高这个常量。minor 后面紧跟字母的不算 minor(`opus-5-1m` 是 opus-5)。

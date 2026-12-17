@@ -55,7 +55,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
     );
     // Same logical call: attempt counter advances instead of minting a new invocation.
     const secondHeaders = (post.mock.calls[1]?.[2] as { headers: Record<string, string> }).headers;
-    expect(secondHeaders['x-kiro-attempt']).toBe('2;max=3');
+    expect(secondHeaders['x-amzn-kiro-attempt']).toBe('2;max=3');
     expect(secondBody.conversationState.currentMessage.userInputMessage.content).toBe('next');
   });
 

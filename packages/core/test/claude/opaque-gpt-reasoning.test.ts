@@ -9,8 +9,7 @@
  * 真相源:`claude/stream/opaque-reasoning.ts`、`claude/reasoning-envelope.ts`。
  */
 
-import type { AxiosResponse } from 'axios';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { convertRequest } from '../../src/claude/converter.js';
 import {
@@ -18,11 +17,6 @@ import {
   encodeReasoningEnvelope,
 } from '../../src/claude/reasoning-envelope.js';
 import type { MessagesRequest } from '../../src/claude/types.js';
-import type { KiroProvider } from '../../src/kiro/provider.js';
-import { HookBus } from '../../src/plugin-host/index.js';
-import { registerClaudeRoutes } from '../../src/routes/claude.js';
-import { registerOpenAiRoutes } from '../../src/routes/openai.js';
-import { requestContextStorage } from '../../src/shared/request-context.js';
 import {
   buildAssistantResponseFrame,
   buildMetadataFrame,
@@ -32,8 +26,8 @@ import {
   parseSseEvents,
   withoutReasoningEnvelopes,
 } from '../helpers/event-stream.js';
+import { buildGatewayApp, postJson } from '../helpers/gateway-app.js';
 
-const API_KEY = 'test-key';
 const GPT = 'gpt-5.6-sol';
 const SIG = '.KTR~~opaque-gpt-signature';
 const METERING = { unit: 'credit', unitPlural: 'credits', usage: 0.1 };
@@ -46,58 +40,6 @@ const gptFrames = [
   buildMeteringFrame(METERING),
   buildMetadataFrame(),
 ];
-
-function response(data: unknown): AxiosResponse {
-  return {
-    data: data as AxiosResponse['data'],
-    status: 200,
-    statusText: 'OK',
-    headers: {},
-    config: {} as AxiosResponse['config'],
-  };
-}
-
-async function* chunks(buffers: Buffer[]): AsyncIterable<Buffer> {
-  for (const b of buffers) yield b;
-}
-
-async function buildApp(frames: Buffer[]): Promise<FastifyInstance> {
-  const provider = {
-    callApi: async () => response(Buffer.concat(frames)),
-    callApiStream: async () => response(chunks(frames)),
-  } as unknown as KiroProvider;
-  const deps = {
-    apiKey: API_KEY,
-    kiroProvider: provider,
-    extractThinking: false,
-    identityOverride: false,
-    rejectUnsupportedDocuments: false,
-    emptyStreamRetries: 0,
-    toolCallTextRescue: false,
-    hookBus: new HookBus(),
-  };
-  const app = Fastify({ logger: false });
-  app.addHook('onRequest', (_request, _reply, done) => {
-    requestContextStorage.run({ reqId: 'test-req', startTime: Date.now() }, done);
-  });
-  await app.register(async (i) => registerClaudeRoutes(i, deps), { prefix: '/claude/v1' });
-  await app.register(async (i) => registerOpenAiRoutes(i, deps), { prefix: '/openai/v1' });
-  await app.ready();
-  return app;
-}
-
-function post(app: FastifyInstance, url: string, payload: Record<string, unknown>) {
-  return app.inject({
-    method: 'POST',
-    url,
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': API_KEY,
-      authorization: `Bearer ${API_KEY}`,
-    },
-    payload,
-  });
-}
 
 const messagesBody = (stream: boolean) => ({
   model: GPT,
@@ -114,8 +56,8 @@ afterEach(async () => {
 
 describe('GPT opaque reasoning on the Messages path', () => {
   it('streams exactly one redacted_thinking carrying the reasoning, never the "..." placeholder', async () => {
-    app = await buildApp(gptFrames);
-    const res = await post(app, '/claude/v1/messages', messagesBody(true));
+    app = await buildGatewayApp(gptFrames);
+    const res = await postJson(app, '/claude/v1/messages', messagesBody(true));
     const events = parseSseEvents(res.payload);
     const starts = events
       .filter((e) => e.event === 'content_block_start')
@@ -135,18 +77,35 @@ describe('GPT opaque reasoning on the Messages path', () => {
   });
 
   it('non-stream response carries the same redacted_thinking last, like the stream', async () => {
-    app = await buildApp(gptFrames);
-    const res = await post(app, '/claude/v1/messages', messagesBody(false));
+    app = await buildGatewayApp(gptFrames);
+    const res = await postJson(app, '/claude/v1/messages', messagesBody(false));
     const content = res.json().content as Array<{ type: string; data?: string }>;
     expect(content.map((b) => b.type)).toEqual(['text', 'tool_use', 'redacted_thinking']);
     expect(decodeReasoningEnvelope(content[2].data, GPT).ok).toBe(true);
     expect(res.payload).not.toContain('"thinking"');
   });
 
+  it('a text-only answer ends with its text: no trailing block for Claude Code to take as the result', async () => {
+    app = await buildGatewayApp([
+      buildAssistantResponseFrame('VISIBLE_ANSWER'),
+      buildReasoningContentFrame('...', SIG),
+      buildMeteringFrame(METERING),
+      buildMetadataFrame(),
+    ]);
+    const streamed = parseSseEvents(
+      (await postJson(app, '/claude/v1/messages', messagesBody(true))).payload,
+    )
+      .filter((e) => e.event === 'content_block_start')
+      .map((e) => (e.data.content_block as { type: string }).type);
+    expect(streamed).toEqual(['text']);
+    const { content } = (await postJson(app, '/claude/v1/messages', messagesBody(false))).json();
+    expect(content).toEqual([{ type: 'text', text: 'VISIBLE_ANSWER' }]);
+  });
+
   it('Chat Completions never surfaces GPT reasoning', async () => {
-    app = await buildApp(gptFrames);
+    app = await buildGatewayApp(gptFrames);
     for (const stream of [true, false]) {
-      const res = await post(app, '/openai/v1/chat/completions', {
+      const res = await postJson(app, '/openai/v1/chat/completions', {
         model: GPT,
         stream,
         messages: [{ role: 'user', content: 'list files' }],

@@ -100,7 +100,7 @@ export async function runOpenAiNonStream(
     }
 
     const reduced = reduceKiroResponse(
-      bodyBytes,
+      { body: bodyBytes, headers: response.headers },
       model,
       thinkingEnabled,
       toolNameMap,

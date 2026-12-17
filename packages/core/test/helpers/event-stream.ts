@@ -51,6 +51,13 @@ export function encodeEventStreamFrame(headers: Record<string, string>, payload:
   return frame;
 }
 
+/** CreateResponse 的 SSE 形态:每个事件一段。 */
+export function encodeUpstreamSse(
+  ...events: Array<{ type: string; [key: string]: unknown }>
+): Buffer[] {
+  return events.map((e) => Buffer.from(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`));
+}
+
 /** Build a Metering event frame from a KiroMeteringData payload. */
 export function buildMeteringFrame(metering: KiroMeteringData): Buffer {
   return encodeEventStreamFrame(

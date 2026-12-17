@@ -6,17 +6,12 @@
  * 背景与实测见 PITFALLS「会话身份映射到 kiro-cli」「推理往返」。
  */
 
-import type { AxiosResponse } from 'axios';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   decodeReasoningEnvelope,
   encodeReasoningEnvelope,
 } from '../../../src/claude/reasoning-envelope.js';
-import type { KiroProvider } from '../../../src/kiro/provider.js';
-import { HookBus } from '../../../src/plugin-host/index.js';
-import { registerOpenAiRoutes } from '../../../src/routes/openai.js';
-import { requestContextStorage } from '../../../src/shared/request-context.js';
 import {
   buildAssistantResponseFrame,
   buildMetadataFrame,
@@ -26,8 +21,8 @@ import {
   buildToolUseFrame,
   withoutReasoningEnvelopes,
 } from '../../helpers/event-stream.js';
+import { buildGatewayApp, postJson } from '../../helpers/gateway-app.js';
 
-const API_KEY = 'test-key';
 const METERING = { unit: 'credit', unitPlural: 'credits', usage: 0.1 };
 const BLOB = 'LktUUn5+ZW5jcnlwdGVkLWdwdC1yZWFzb25pbmc=';
 const GPT = 'gpt-5.6-sol';
@@ -36,70 +31,15 @@ interface Recorder {
   bodies: Array<Record<string, unknown>>;
 }
 
-function response(data: unknown): AxiosResponse {
-  return {
-    data: data as AxiosResponse['data'],
-    status: 200,
-    statusText: 'OK',
-    headers: {},
-    config: {} as AxiosResponse['config'],
-  };
-}
+const buildApp = (upstream: Buffer[], rec: Recorder) =>
+  buildGatewayApp(upstream, { bodies: rec.bodies });
 
-async function* chunks(buffers: Buffer[]): AsyncIterable<Buffer> {
-  for (const b of buffers) yield b;
-}
-
-async function buildApp(frames: Buffer[], rec: Recorder): Promise<FastifyInstance> {
-  const provider = {
-    callApi: async (body: string) => {
-      rec.bodies.push(JSON.parse(body));
-      return response(Buffer.concat(frames));
-    },
-    callApiStream: async (body: string) => {
-      rec.bodies.push(JSON.parse(body));
-      return response(chunks(frames));
-    },
-  } as unknown as KiroProvider;
-  const app = Fastify({ logger: false });
-  app.addHook('onRequest', (_request, _reply, done) => {
-    requestContextStorage.run({ reqId: 'test-req', startTime: Date.now() }, done);
-  });
-  await app.register(
-    async (instance) =>
-      registerOpenAiRoutes(instance, {
-        apiKey: API_KEY,
-        kiroProvider: provider,
-        extractThinking: false,
-        identityOverride: false,
-        rejectUnsupportedDocuments: false,
-        emptyStreamRetries: 0,
-        toolCallTextRescue: false,
-        hookBus: new HookBus(),
-      }),
-    { prefix: '/openai/v1' },
-  );
-  await app.ready();
-  return app;
-}
-
-function post(
-  app: FastifyInstance,
+const post = (
+  target: FastifyInstance,
   url: string,
   payload: Record<string, unknown>,
   headers: Record<string, string> = {},
-) {
-  return app.inject({
-    method: 'POST',
-    url: `/openai/v1/${url}`,
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${API_KEY}`,
-      ...headers,
-    },
-    payload,
-  });
-}
+) => postJson(target, `/openai/v1/${url}`, payload, headers);
 
 function sseItems(payload: string): Array<Record<string, unknown>> {
   return payload

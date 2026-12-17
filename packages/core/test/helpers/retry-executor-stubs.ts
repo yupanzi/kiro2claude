@@ -41,9 +41,8 @@ export function makeRequest(body = 'request-body'): RetryableRequest {
   return {
     label: 'Test',
     body,
-    buildUrl: () => 'https://upstream.invalid/api',
+    operation: 'generateAssistantResponse',
     buildHost: () => 'upstream.invalid',
-    buildHeaders: () => ({}),
     transformBody: (b: string) => b,
     axiosConfig: {},
     readErrorBody: async (r: AxiosResponse) => String(r.data),

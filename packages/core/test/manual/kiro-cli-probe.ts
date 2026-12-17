@@ -1,7 +1,7 @@
 /**
  * kiro-cli 行为探针（手工实验用，不进 CI）。
  *
- * 把 kiro-cli 的三个 endpoint setting 指向本地明文端口后跑起来，它会：
+ * 把 kiro-cli V3(KAS)的 endpoint 环境变量指向本地明文端口后跑起来，它会：
  *   1. 记录所有入站请求（headers + body）到 `/tmp/kiro-probe/raw.json`
  *   2. 对 `GenerateAssistantResponse` 返回**伪造的 event-stream**，让 kiro-cli
  *      真的去调某个工具（`PROBE_TOOL` 指定）——这样才能抓到该工具**执行时**
@@ -20,23 +20,17 @@
  * cd packages/core
  * PROBE_TOOL=web_search PROBE_TOOL_INPUT='{"query":"x"}' npx tsx test/manual/kiro-cli-probe.ts &
  *
- * # 2) 把 kiro-cli 指过来（三个 endpoint 都要覆盖，理由见 capture-kiro-cli.sh 头注释）
- * for k in api.codewhisperer.service api.krs.service api.cps.service; do
- *   kiro-cli settings "$k" '{"endpoint":"http://127.0.0.1:18445","region":"us-east-1"}'
- * done
- *
- * # 3) 驱动
- * kiro-cli chat --no-interactive --trust-all-tools "搜索点什么"
- *
- * # 4) ★ 必须还原，否则 kiro-cli 会一直打本地端口
- * for k in api.codewhisperer.service api.krs.service api.cps.service; do
- *   kiro-cli settings --delete "$k"
- * done
+ * # 2) 驱动(KAS 的 endpoint 靠环境变量覆盖,不改 settings,跑完无需还原)
+ * KIRO_KAS_ENDPOINT=http://127.0.0.1:18445 KIRO_KAS_CONTROL_PLANE_ENDPOINT=http://127.0.0.1:18445 \
+ *   kiro-cli chat --v3 --model auto --no-interactive --trust-all-tools "搜索点什么"
  * ```
+ *
+ * 非交互会话的 origin / UA 与交互会话不同(见 capture-kiro-cli.sh 头注释),这里只看行为,不影响。
+ * 功能开关不下发,所以对话走 GAR。
  *
  * 观察错误策略把第 1 步换成 `PROBE_STATUS=503`（或 `PROBE_STATUS=429
  * PROBE_RESP_HEADERS='{"retry-after":"7"}'`），然后数 `raw.json` 里 GAR 的
- * `x-kiro-attempt` 与时间戳。2.21.1 实测结论见 PITFALLS「kiro-cli 自己
+ * `x-amzn-kiro-attempt` 与时间戳。实测结论见 PITFALLS「kiro-cli 自己
  * 怎么处理 5xx / 429 / 400」。
  */
 
@@ -51,7 +45,7 @@ import {
 } from '../helpers/event-stream.js';
 
 /**
- * 落盘前的脱敏,口径与 `scripts/capture-kiro-cli.sh` 的 `redactHeaders` 一致:
+ * 落盘前的脱敏,口径同 `scripts/capture-kiro-cli.sh`:
  * `authorization` / `host` 直接丢弃,profile ARN 替换成零账号占位符。
  *
  * ★ 不是可选项:`raw.json` 的**全部用途**就是被人打开、复制、贴进 issue 或提交历史,
@@ -75,7 +69,7 @@ function redactBodyText(text: string): string {
 
 const DIR = process.env.PROBE_DIR ?? '/tmp/kiro-probe';
 const PORT = Number(process.env.PROBE_PORT ?? 18445);
-/** 让模型「调用」的工具名；空串 = 只回一段普通文本。 */
+/** 让模型「调用」的工具名(只在第一轮);空串 = 只回一段普通文本。 */
 const PROBE_TOOL = process.env.PROBE_TOOL ?? '';
 const PROBE_TOOL_INPUT = process.env.PROBE_TOOL_INPUT ?? '{}';
 /** GAR 返回的 HTTP 状态码；200 = 正常返回伪造流。 */
@@ -92,6 +86,17 @@ const PROBE_BODY = process.env.PROBE_RESP_BODY ?? '{"message":"probe"}';
  */
 const PROBE_STREAM_SHAPE = process.env.PROBE_STREAM_SHAPE ?? 'full';
 
+const WEB_SEARCH_TOOL = {
+  name: 'web_search',
+  description: 'search the web',
+  inputSchema: {
+    type: 'object',
+    properties: { query: { type: 'string' } },
+    required: ['query'],
+    additionalProperties: false,
+  },
+};
+
 fs.mkdirSync(DIR, { recursive: true });
 const records: unknown[] = [];
 let garCount = 0;
@@ -102,7 +107,7 @@ const metering = (): Buffer =>
 /** 伪造一条完整的助手响应流：可选 tool_use + 收尾帧。 */
 function fakeStream(): Buffer {
   const frames: Buffer[] = [];
-  if (PROBE_TOOL) {
+  if (PROBE_TOOL && garCount === 1) {
     frames.push(buildAssistantResponseFrame('好的，我来查一下。'));
     frames.push(buildToolUseFrame(PROBE_TOOL, `tooluse_probe_${garCount}`, PROBE_TOOL_INPUT, true));
   } else {
@@ -136,30 +141,29 @@ const server = http.createServer((req, res) => {
     const mk = (id: string) => ({
       modelName: id,
       modelId: id,
-      displayName: id,
       description: 'mock',
-      contextWindowTokens: 200000,
       rateMultiplier: 1,
-      rateUnit: 'REQUEST',
+      rateUnit: 'Credit',
+      tokenLimits: { maxInputTokens: 200000, maxOutputTokens: 64000 },
     });
 
-    if (target.endsWith('ListAvailableModels')) {
+    const reply = (payload: unknown) => {
       res.writeHead(200, { 'content-type': 'application/x-amz-json-1.0' });
-      res.end(JSON.stringify({ models: [mk('auto')], defaultModel: mk('auto') }));
-      return;
+      res.end(JSON.stringify(payload));
+    };
+
+    if (target.endsWith('ListAvailableModels')) {
+      return reply({ models: [mk('auto')], defaultModel: mk('auto') });
     }
     if (target.endsWith('GetProfile')) {
-      res.writeHead(200, { 'content-type': 'application/x-amz-json-1.0' });
-      res.end(
-        JSON.stringify({
-          arn: 'arn:aws:codewhisperer:us-east-1:000000000000:profile/MOCK',
-          profileName: 'MOCK',
-        }),
-      );
-      return;
+      const arn = 'arn:aws:codewhisperer:us-east-1:000000000000:profile/MOCK';
+      return reply({ profile: { arn, profileName: 'MOCK' }, arn, profileName: 'MOCK' });
     }
+    if (target.endsWith('GetFeatureConfiguration')) return reply({ configuration: {} });
+    if (target.endsWith('GetUserPreference')) return reply({});
     if (target.endsWith('GenerateAssistantResponse')) {
-      garCount++;
+      // 会话标题是另一条 GAR(agentMode session-title),先到;工具只给主会话
+      if (!text.includes('"agentMode":"session-title"')) garCount++;
       if (PROBE_STATUS !== 200) {
         res.writeHead(PROBE_STATUS, {
           'content-type': 'application/x-amz-json-1.0',
@@ -172,15 +176,15 @@ const server = http.createServer((req, res) => {
       res.end(fakeStream());
       return;
     }
-    // InvokeMCP 等其余：回一个 JSON-RPC 成功壳，够 kiro-cli 继续走下去
+    // InvokeMCP 等其余：回一个 JSON-RPC 成功壳，够 kiro-cli 继续走下去。KAS 的 web_search 由上游的
+    // tools/list 下发,不给它就没有这个工具
+    const rpc = JSON.parse(text || '{}') as { id?: string; method?: string };
+    const result =
+      rpc.method === 'tools/list'
+        ? { tools: [WEB_SEARCH_TOOL] }
+        : { content: [{ type: 'text', text: '{"results":[],"totalResults":0}' }], isError: false };
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: '1',
-        result: { content: [{ type: 'text', text: 'probe result' }], isError: false },
-      }),
-    );
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? '1', result }));
   });
 });
 

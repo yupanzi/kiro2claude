@@ -127,7 +127,13 @@ export async function handleNonStreamRequest(
       eventCounts,
       announcedToolNames,
       unknownEventTypes,
-    } = reduceKiroResponse(bodyBytes, model, thinkingEnabled, toolNameMap, rescueRegistry);
+    } = reduceKiroResponse(
+      { body: bodyBytes, headers: response.headers },
+      model,
+      thinkingEnabled,
+      toolNameMap,
+      rescueRegistry,
+    );
 
     // 物化一次:判空/错误/成功三条路径都要读它,取同一份快照才保证同一条日志里
     // metering_lost 与 event_counts 互相自洽,读的人也不必回头论证中途没人改过这个
@@ -268,9 +274,11 @@ export async function handleNonStreamRequest(
 
     content.push(...toolUses);
 
-    // GPT 的不透明推理 → `redacted_thinking`,排在最后:流式里它晚于 tool_use 到达、只能追加在
+    // GPT / ergo 的不透明推理 → `redacted_thinking`,排在最后:流式里它晚于 tool_use 到达、只能追加在
     // 已发的块之后,非流式同序(见 `redactedThinkingBlock`)。
-    const opaqueBlock = opaqueReasoning ? redactedThinkingBlock(opaqueReasoning, model) : undefined;
+    const opaqueBlock = opaqueReasoning
+      ? redactedThinkingBlock(opaqueReasoning, model, toolUses.length > 0)
+      : undefined;
     if (opaqueBlock) content.push(opaqueBlock);
 
     // Estimate output tokens

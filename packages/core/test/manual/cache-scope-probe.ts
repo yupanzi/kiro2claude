@@ -13,10 +13,8 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { getKiroClientProfile } from '../../src/kiro/client-profile.js';
-import { eventFromFrame } from '../../src/kiro/model/events/base.js';
-import { parseFrame } from '../../src/kiro/parser/frame.js';
 import { seededDoc } from './_harness.mjs';
-import { createRealUpstream } from './_real-provider.js';
+import { createRealUpstream, readUpstreamEvents } from './_real-provider.js';
 
 type Obj = Record<string, unknown>;
 const { provider } = createRealUpstream();
@@ -35,14 +33,7 @@ async function send(body: Obj): Promise<Result> {
   try {
     const res = await provider.callApiStream(JSON.stringify(body));
     s.status = res.status;
-    const chunks: Buffer[] = [];
-    for await (const c of res.data as AsyncIterable<Buffer>) chunks.push(Buffer.from(c));
-    let buf = Buffer.concat(chunks);
-    while (buf.length) {
-      const r = parseFrame(buf);
-      if (!r) break;
-      buf = buf.subarray(r.consumed);
-      const ev = eventFromFrame(r.frame);
+    for (const ev of await readUpstreamEvents(res)) {
       if (ev.kind === 'AssistantResponse') s.text += ev.content;
       if (ev.kind === 'Metering') s.credits = ev.usage;
       if (ev.kind === 'ContextUsage') s.ctxPct = ev.contextUsagePercentage;

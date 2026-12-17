@@ -5,7 +5,7 @@
 | 脚本 | 计费 | 用途 |
 |---|---|---|
 | `_harness.mjs` | - | 共用件:env / 发请求 / 解 SSE / 两套协议不变量 / 汇总退出码;新脚本从这里拿 |
-| `_real-provider.ts` / `_marker-png.mjs` | - | 共用件:直打上游的 provider + token manager / 确定性点阵数字图 |
+| `_real-provider.ts` / `_marker-png.mjs` | - | 共用件:直打上游的 provider + token manager + 响应解码 / 确定性点阵数字图 |
 | `kiro-cli-capture-proxy.mjs` | 是 | 录 kiro-cli `chat --v3` 与上游之间的流量(请求脱敏、响应原始帧),`KIRO_KAS_ENDPOINT` / `KIRO_KAS_CONTROL_PLANE_ENDPOINT` 指过来 |
 | `reasoning-roundtrip-live.mjs` | 是 | 走网关的原生 reasoning 验收;**改 thinking / effort 相关 converter 必跑** |
 | `reasoning-wire-probe.ts` | 是 | 直打上游:effort 放法 × thinking × 顶层 systemPrompt × history `reasoningContent` |

@@ -7,6 +7,7 @@
  *   - target `AmazonCodeWhispererStreamingService.*`、UA service `codewhispererstreaming`
  *   - REST 路径 `…kiro.dev/generateAssistantResponse` / `…kiro.dev/mcp`
  *   - body 的 `envState`、assistant 的 `messageId`
+ *   - 2.x 的头名 `x-kiro-attempt`(3.x 是 `x-amzn-kiro-attempt`)
  * `origin` 的取值不是 V2 的判别子(V3 交互会话同样发 `KIRO_CLI`,非交互会话发 `AI_EDITOR`),这里钉的是
  * 来源:只能取自 client profile,字面量只许出现在 `kiro/client-profile.ts` 的兜底快照里。
  * GetUsageLimits 仍由 kiro-cli 的 Rust 外壳发,它的 `AmazonCodeWhispererService` target 不在此列。
@@ -26,6 +27,7 @@ const FORBIDDEN: Array<[string, RegExp, (rel: string) => boolean]> = [
   ['V2 streaming target', /AmazonCodeWhispererStreamingService/, () => true],
   ['V2 UA service id', /codewhispererstreaming/, () => true],
   ['V2 REST paths', /kiro\.dev\/(generateAssistantResponse|mcp)\b/, () => true],
+  ['2.x attempt header name', /\bx-kiro-attempt\b/, () => true],
   ['V2 envState', /\benvState\b/, () => true],
   [
     'origin literal outside the client profile',

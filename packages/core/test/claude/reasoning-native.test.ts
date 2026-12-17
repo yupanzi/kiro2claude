@@ -14,13 +14,13 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  clientModelHasEncryptedReasoning,
   convertRequest,
   effectiveThinking,
   getContextWindowSize,
   initGptContextWindow,
   MODELS_WITH_NATIVE_REASONING,
   mapModel,
+  opaqueReasoningMode,
   resolveContextUsage,
   resolveEffort,
   responseThinkingEnabled,
@@ -289,6 +289,8 @@ describe('usesNativeReasoning: 模型能力探测', () => {
         'claude-sonnet-5.5',
         // 2026-10-24 ListAvailableModels:thinking adaptive / disabled、effort 五档默认 medium
         'claude-haiku-5.5',
+        // 2026-12-17 ListAvailableModels:effort 五档默认 medium、没有 none
+        'amazon-ergo',
         // GPT-5.6 系列走 additionalModelRequestFields.reasoning（内容加密不可 surface）
         'gpt-5.6-sol',
         'gpt-5.6-terra',
@@ -297,10 +299,10 @@ describe('usesNativeReasoning: 模型能力探测', () => {
     );
   });
 
-  it('GPT-5.6 走原生 reasoning + 922K context(上游 2026-10 起的百分比分母)', () => {
+  it('GPT-5.6 走原生 reasoning + 986K context(上游 2026-12 起的百分比分母)', () => {
     for (const m of ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       expect(usesNativeReasoning(m)).toBe(true);
-      expect(getContextWindowSize(m)).toBe(922_000);
+      expect(getContextWindowSize(m)).toBe(986_000);
     }
   });
 
@@ -309,38 +311,39 @@ describe('usesNativeReasoning: 模型能力探测', () => {
       initGptContextWindow(272_000);
       expect(getContextWindowSize('gpt-5.6-sol')).toBe(272_000);
       expect(getContextWindowSize('claude-opus-5')).toBe(1_000_000);
-      // 百分比 → token 的乘数必须跟着变:同一个 3.1548% 在 272K 与 922K 下相差 3.39 倍
+      // 百分比 → token 的乘数必须跟着变:同一个 3.1548% 在 272K 与 986K 下相差 3.63 倍
       expect(resolveContextUsage('gpt-5.6-sol', 3.1548).inputTokens).toBe(8581);
       initGptContextWindow(DEFAULT_GPT_CONTEXT_WINDOW);
-      expect(resolveContextUsage('gpt-5.6-sol', 3.1548).inputTokens).toBe(29_087);
-      // 2026-10-24 luna 实测:前缀 1578 token + 2000 个单 token 词,上游报 0.38806939%(百分比带浮点误差,±1)
-      const measured = resolveContextUsage('gpt-5.6-luna', 0.38806939125061035).inputTokens;
-      expect(Math.abs(measured - 3578)).toBeLessThanOrEqual(1);
+      expect(resolveContextUsage('gpt-5.6-sol', 3.1548).inputTokens).toBe(31_106);
     } finally {
       initGptContextWindow(DEFAULT_GPT_CONTEXT_WINDOW);
     }
   });
 });
 
-describe('clientModelHasEncryptedReasoning: 仅 GPT(加密 reasoning)命中', () => {
-  it('GPT 客户端名(含 Codex 别名 gpt-*-codex)→ true', () => {
+describe('opaqueReasoningMode: 推理以不透明签名帧回传的模型', () => {
+  it('GPT 客户端名(含 Codex 别名 gpt-*-codex)→ all:没有可展示的推理', () => {
     // handler 侧据此从响应开始就关掉 legacy 解码；即使推理帧缺失/晚到，
     // 字面 <thinking> 也不会被暂存或误解。
-    expect(clientModelHasEncryptedReasoning('gpt-5.6-sol')).toBe(true);
+    expect(opaqueReasoningMode('gpt-5.6-sol')).toBe('all');
     // Codex 用 gpt-5-codex,mapModel 别名到 gpt-5.6-sol —— 未映射名也须命中
-    expect(clientModelHasEncryptedReasoning('gpt-5-codex')).toBe(true);
+    expect(opaqueReasoningMode('gpt-5-codex')).toBe('all');
   });
 
-  it('Claude 原生 reasoning(明文,4.7/4.8)→ false —— 绝不能关其扫描/破坏块顺序', () => {
+  it('amazon-ergo → signed:明文摘要照常展示,只有签名帧不透明', () => {
+    expect(opaqueReasoningMode('amazon-ergo')).toBe('signed');
+  });
+
+  it('Claude 原生 reasoning(明文,4.7/4.8)→ undefined —— 绝不能关其扫描/破坏块顺序', () => {
     // 回归护栏:Claude 原生 reasoning 是明文,靠运行时 native event 锁定模式,
     // 且需 thinkingEnabled=true 维持 thinking→text 块顺序(否则 e2e 流式顺序断言失败)。
-    expect(clientModelHasEncryptedReasoning('claude-opus-4.7')).toBe(false);
-    expect(clientModelHasEncryptedReasoning('claude-opus-4.8')).toBe(false);
+    expect(opaqueReasoningMode('claude-opus-4.7')).toBeUndefined();
+    expect(opaqueReasoningMode('claude-opus-4.8')).toBeUndefined();
   });
 
-  it('非原生 / 未知模型 → false', () => {
-    expect(clientModelHasEncryptedReasoning('claude-opus-4.6')).toBe(false);
-    expect(clientModelHasEncryptedReasoning('totally-unknown-model')).toBe(false);
+  it('非原生 / 未知模型 → undefined', () => {
+    expect(opaqueReasoningMode('claude-opus-4.6')).toBeUndefined();
+    expect(opaqueReasoningMode('totally-unknown-model')).toBeUndefined();
   });
 });
 
@@ -451,41 +454,53 @@ describe('convertRequest: 顶层 additionalModelRequestFields(effort 唯一生�
     expect(
       convertRequest(baseMessagesRequest({ model: 'claude-opus-5-5' }))
         .additionalModelRequestFields,
-    ).toEqual({ thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } });
+    ).toEqual({ output_config: { effort: 'medium' } });
     expect(
       convertRequest(baseMessagesRequest({ model: 'claude-sonnet-5-5' }))
         .additionalModelRequestFields,
-    ).toEqual({ thinking: { type: 'adaptive' }, output_config: { effort: 'high' } });
+    ).toEqual({ output_config: { effort: 'high' } });
     expect(
       convertRequest(baseMessagesRequest({ model: 'claude-haiku-5-5' }))
         .additionalModelRequestFields,
     ).toEqual({ thinking: { type: 'adaptive' }, output_config: { effort: 'medium' } });
   });
 
-  it('4.7 + thinking.type=disabled → {thinking:{type:disabled}}(真关,不是不发)', () => {
-    const req = baseMessagesRequest({ model: 'claude-opus-4-7', thinking: { type: 'disabled' } });
-    expect(convertRequest(req).additionalModelRequestFields).toEqual({
+  it('thinking.type=disabled → 真关且照发 effort;xhigh / max 压到 high(同 KAS)', () => {
+    const off = (model: string, effort?: string) =>
+      convertRequest(
+        baseMessagesRequest({
+          model,
+          thinking: { type: 'disabled' },
+          ...(effort ? { output_config: { effort } } : {}),
+        }),
+      ).additionalModelRequestFields;
+    const expected = (effort: string) => ({
+      output_config: { effort },
       thinking: { type: 'disabled' },
     });
+    // 4.7 的默认档位是 xhigh
+    expect(off('claude-opus-4-7')).toEqual(expected('high'));
+    expect(off('claude-haiku-5-5')).toEqual(expected('medium'));
+    expect(off('claude-opus-5', 'low')).toEqual(expected('low'));
+    expect(off('claude-opus-5', 'max')).toEqual(expected('high'));
   });
 
-  it('常开模型(opus-5.5 / sonnet-5.5):adaptive + xhigh/max 原样;disabled → adaptive + low(上游 schema 无 disabled,发了 400)', () => {
+  it('常开模型(opus-5.5 / sonnet-5.5):只发 effort;disabled → low(上游 schema 无 disabled,发了 400)', () => {
     for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
       const at = (effort: string) =>
         convertRequest(baseMessagesRequest({ model, ...adaptive(effort) }))
           .additionalModelRequestFields;
-      expect(at('xhigh')).toEqual({
-        thinking: { type: 'adaptive' },
-        output_config: { effort: 'xhigh' },
-      });
-      expect(at('max')).toEqual({
-        thinking: { type: 'adaptive' },
-        output_config: { effort: 'max' },
-      });
+      expect(at('xhigh')).toEqual({ output_config: { effort: 'xhigh' } });
+      expect(at('max')).toEqual({ output_config: { effort: 'max' } });
+      // 上游要求 display 必须和 type 一起出现(单发 400)
+      expect(
+        convertRequest(
+          baseMessagesRequest({ model, thinking: { type: 'adaptive', display: 'omitted' } }),
+        ).additionalModelRequestFields?.thinking,
+      ).toEqual({ type: 'adaptive', display: 'omitted' });
       // 关思考的意图落到最低档(Anthropic 文档对这类模型的替代写法),不是模型默认档位
       const off = baseMessagesRequest({ model, thinking: { type: 'disabled' } });
       expect(convertRequest(off).additionalModelRequestFields).toEqual({
-        thinking: { type: 'adaptive' },
         output_config: { effort: 'low' },
       });
       // 客户端显式 effort 仍优先
@@ -495,17 +510,20 @@ describe('convertRequest: 顶层 additionalModelRequestFields(effort 唯一生�
         output_config: { effort: 'high' },
       });
       expect(convertRequest(offHigh).additionalModelRequestFields).toEqual({
-        thinking: { type: 'adaptive' },
         output_config: { effort: 'high' },
       });
     }
-    // 常开豁免只针对常开模型:其它 Claude 原生模型 disabled 仍真关(haiku-5.5 的 schema 有 disabled)
-    for (const model of ['claude-opus-5', 'claude-haiku-5-5']) {
-      const off = baseMessagesRequest({ model, thinking: { type: 'disabled' } });
-      expect(convertRequest(off).additionalModelRequestFields).toEqual({
-        thinking: { type: 'disabled' },
-      });
-    }
+  });
+
+  it('amazon-ergo:没指定 effort 就不发(同 KAS);disabled → low,从不发 none(上游 400)', () => {
+    const at = (over: Partial<MessagesRequest>) =>
+      convertRequest(baseMessagesRequest({ model: 'amazon-ergo', ...over }))
+        .additionalModelRequestFields;
+    expect(at({})).toBeUndefined();
+    expect(at({ thinking: { type: 'adaptive' } })).toBeUndefined();
+    expect(at({ output_config: { effort: 'xhigh' } })).toEqual({ reasoning: { effort: 'xhigh' } });
+    expect(at({ output_config: { effort: 'bogus' } })).toBeUndefined();
+    expect(at({ thinking: { type: 'disabled' } })).toEqual({ reasoning: { effort: 'low' } });
   });
 
   it('toKiroRequest + serializeKiroRequest:字段落在 wire 顶层,与 conversationState 平级', () => {

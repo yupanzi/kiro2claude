@@ -15,9 +15,9 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Event, KiroMeteringData } from '../kiro/model/events/base.js';
 import { eventFromFrame } from '../kiro/model/events/base.js';
 import type { ReasoningContent } from '../kiro/model/requests/conversation.js';
-import { EventStreamDecoder } from '../kiro/parser/decoder.js';
+import { createUpstreamDecoder } from '../kiro/parser/upstream-decoder.js';
 import { getLogger } from '../shared/logger.js';
-import { clientModelHasEncryptedReasoning, resolveContextUsage } from './converter.js';
+import { resolveContextUsage } from './converter.js';
 import {
   LegacyThinkingDecoder,
   type LegacyThinkingDecoderItem,
@@ -72,7 +72,7 @@ export function reducedReasoning(reduced: ReducedAttempt): string {
 
 /** 归约一次上游响应 body(纯函数;重试与计费留给调用方)。 */
 export function reduceKiroResponse(
-  bodyBytes: Buffer,
+  upstream: { body: Buffer; headers?: unknown },
   model: string,
   thinkingEnabled: boolean,
   toolNameMap: Map<string, string>,
@@ -82,10 +82,10 @@ export function reduceKiroResponse(
   const log = getLogger();
 
   // Parse event stream
-  const decoder = new EventStreamDecoder();
+  const decoder = createUpstreamDecoder(upstream);
   let decodeError: PendingUpstreamError | undefined;
   try {
-    decoder.feed(bodyBytes);
+    decoder.feed(upstream.body);
   } catch (e) {
     log.warn({ msg: 'buffer overflow in decoder', error: String(e) });
     decodeError = streamReadError(e);
@@ -133,10 +133,8 @@ export function reduceKiroResponse(
   // 跳过 legacy 文本 framing；text/signature 决定是否有可 surface 的 thinking。
   let reasoningText = '';
   let reasoningSignature: string | undefined;
-  // 与流式 StreamContext 同源:GPT 的推理帧只累积、不作为 thinking(见 opaque-reasoning.ts)
-  const opaqueAcc = clientModelHasEncryptedReasoning(model)
-    ? new OpaqueReasoningAccumulator()
-    : undefined;
+  // 与流式 StreamContext 同源:GPT / ergo 的签名推理帧只累积、不作为 thinking(见 opaque-reasoning.ts)
+  const opaqueAcc = OpaqueReasoningAccumulator.forModel(model);
 
   // Collect tool call incremental JSON
   const toolJsonBuffers = new Map<string, string>();
@@ -185,6 +183,7 @@ export function reduceKiroResponse(
 
     switch (event.kind) {
       case 'AssistantResponse':
+        opaqueAcc?.boundary();
         rawAssistantText += event.content;
         if (legacyDecoder) collectLegacyItems(legacyDecoder.feed(event.content));
         break;
@@ -197,9 +196,8 @@ export function reduceKiroResponse(
         // 落定**的分类。thinking 块已经开着时不能退掉 decoder——否则剩下的私有
         // 推理连同字面 `</thinking>` 会掉进可见文本。
         //
-        // GPT 帧只累积供回传,之后按空帧走同一条原生接管(同流式 `processReasoningContent('', undefined)`)。
-        opaqueAcc?.push(event);
-        const text = opaqueAcc ? '' : event.text;
+        // 不透明的帧只累积供回传,之后按空帧走同一条原生接管(同流式 `processReasoningContent('', undefined)`)。
+        const text = opaqueAcc ? opaqueAcc.push(event) : event.text;
         const signature = opaqueAcc ? undefined : event.signature;
         if (!text && !signature && legacyDecoder?.hasOpenThinking) break;
 
@@ -211,6 +209,7 @@ export function reduceKiroResponse(
       }
 
       case 'ToolUse': {
+        opaqueAcc?.boundary();
         try {
           toolUseSequence.observe(event);
         } catch (e) {

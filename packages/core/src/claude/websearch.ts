@@ -148,12 +148,11 @@ export function extractSearchQuery(req: MessagesRequest): string | undefined {
 // ============================================================================
 
 const ALPHANUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-const LOWER_ALPHANUM = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
-function generateRandomId(length: number, charset: string): string {
+function randomAlphanumeric(length: number): string {
   let result = '';
   for (let i = 0; i < length; i++) {
-    result += charset[Math.floor(Math.random() * charset.length)];
+    result += ALPHANUM[Math.floor(Math.random() * ALPHANUM.length)];
   }
   return result;
 }
@@ -165,16 +164,13 @@ function generateRandomId(length: number, charset: string): string {
 /**
  * Create MCP request.
  *
- * ID format: web_search_tooluse_{22-char random}_{ms timestamp}_{8-char random}
+ * id 与 KAS 同形:`web_search_<模型给的 toolUseId>`(3.11.1 抓包;2.x 时代后面还带时间戳与随机串)。
+ * hosted 工具没有模型给的 id,按上游给 Claude 的形状 `toolu_bdrk_01<22 位>` 生成一个。
  *
  * @returns [tool_use_id, McpRequest]
  */
 function createMcpRequest(query: string): [string, McpRequest] {
-  const random22 = generateRandomId(22, ALPHANUM);
-  const timestamp = Date.now();
-  const random8 = generateRandomId(8, LOWER_ALPHANUM);
-
-  const requestId = `web_search_tooluse_${random22}_${timestamp}_${random8}`;
+  const requestId = `web_search_toolu_bdrk_01${randomAlphanumeric(22)}`;
 
   const toolUseId = `srvtoolu_${uuidv4().replace(/-/g, '').slice(0, 32)}`;
 

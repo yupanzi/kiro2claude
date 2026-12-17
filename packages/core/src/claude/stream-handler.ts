@@ -35,7 +35,7 @@
  *   3. Buffer initial events; on the first content frame (or the keepalive
  *      timeout) `commit`: write SSE headers (incl. x-request-id), flush the
  *      buffer, start the 25s ping keep-alive.
- *   4. Feed chunks into the `EventStreamDecoder`, convert frames into SSE events
+ *   4. Feed chunks into the upstream decoder, convert frames into SSE events
  *      via `StreamContext`; write to `reply.raw` once committed.
  *   5. At end: empty + uncommitted → retry while budget remains, else a real
  *      503; empty + committed (timeout path) → in-band `overloaded_error` event;
@@ -46,7 +46,7 @@
 import type { AxiosResponse } from 'axios';
 import type { FastifyReply } from 'fastify';
 import { eventFromFrame } from '../kiro/model/events/base.js';
-import { EventStreamDecoder } from '../kiro/parser/decoder.js';
+import { createUpstreamDecoder } from '../kiro/parser/upstream-decoder.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
@@ -332,7 +332,7 @@ export async function handleStreamRequest(
     }, STREAM_COMMIT_TIMEOUT_MS);
 
     // Process Kiro response stream
-    const decoder = new EventStreamDecoder();
+    const decoder = createUpstreamDecoder(response);
     streamStart = Date.now();
 
     // IMPORTANT: even after the client disconnects (`aborted`) we keep DRAINING the

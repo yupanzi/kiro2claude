@@ -18,12 +18,14 @@
 | `claude-sonnet-5-5` | 1M | 原生,常开 |
 | `claude-sonnet-5` · `claude-sonnet-4-6` | 1M | 原生 |
 | `claude-haiku-5-5` | 1M | 原生 |
-| `gpt-5.6-sol` · `gpt-5.6-terra` · `gpt-5.6-luna` | 922K | 原生,不透明 |
+| `gpt-5.6-sol` · `gpt-5.6-terra` · `gpt-5.6-luna` | 986K | 原生,不透明 |
+| `amazon-ergo` | 1M | 原生,常开 |
 
 - 两个协议端点共用同一份目录,真相源 [`models-catalog.ts`](./packages/core/src/claude/models-catalog.ts);每个 Claude 模型另有 `-thinking` 变体
 - 「常开」= 上游不接受关闭 thinking,`disabled` 按 adaptive + `low` effort 发送
 - 没有版本号或 4.5 及更老的写法(如 `claude-haiku-4-5`)兜底到同家族最新版本(目前是 5.5);表里没有的其它版本返回 400
 - 计价差异:Opus 5.5 / Sonnet 5.5 冷请求有溢价,Haiku 5.5 与 GPT 的长 prompt 整单加价,系数见 [`plugin-derived`](./packages/plugin-derived/)
+- `amazon-ergo`(Amazon Ergo 1.0 预览)只收文本,图片会换成一句占位说明
 - GPT 窗口未放开的账号设 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW=272000`;Fable 系列 Kiro 尚未提供
 
 ## 快速开始

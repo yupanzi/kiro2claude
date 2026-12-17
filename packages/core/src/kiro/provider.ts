@@ -10,36 +10,46 @@
  *      `retry-executor.ts` 头注释)。
  *   2. 5xx 响应体点名容量不足时改判为 503 `overloaded_error`（不重试，只换
  *      标签；判据见 `provider-error.ts` 的 `matchModelCapacityReason`）。
- * 所有请求头统一走 kiro-cli client profile 的 `kas` 身份(kiro-cli `chat --v3` 的 KAS 进程,
- * Smithy awsJson1_0,target `KiroRuntimeService.*`,路径 `/`)。
+ * 所有请求的形态(路径 / 头 / UA / target)取自 kiro-cli client profile,每个操作一份抓包。
+ *
+ * ## 两条对话 API
+ *
+ * kiro-cli 3.x 的对话有两条上游 API,同账号走哪条由上游下发的功能开关决定(`feature-config.ts`):
+ *   - CreateResponse:`POST /v1/responses`,SSE 响应;
+ *   - GenerateAssistantResponse(GAR):Smithy awsJson1_0,`POST /`,AWS Event Stream 响应。
+ * converter 始终产出 GAR 形态的 body,走 CreateResponse 时在发送前转换;响应由
+ * `createUpstreamDecoder` 按 content-type 解成同一种事件帧。
  *
  * ## 架构
  *
  * 上游调用状态机统一在 `retry-executor.ts`。这里只做三件事：
  *   1. 为三个公共方法（callApi / callApiStream / callMcp）各自构造一个
- *      `RetryableRequest`，描述 URL/headers/body/axios 配置的差异。
- *   2. 构建模拟 kiro-cli 所需的请求头（单一源在 client-profile.ts）。
- *   3. 把 profileArn 注入到请求体(GAR 与 InvokeMCP 都带,同 KAS)。
+ *      `RetryableRequest`；按操作固定的部分在 `operation-request.ts`。
+ *   2. 补随请求变化的头(会话模式、profileArn)。
+ *   3. 把 profileArn 与会话模式写进请求体,或整个换成 CreateResponse 的形态。
  */
 
 import https from 'node:https';
 import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
+import { v4 as uuidv4 } from 'uuid';
 
-import {
-  getKiroClientProfile,
-  renderKasUserAgent,
-  renderKasXAmzUserAgent,
-  requireKasTarget,
-} from './client-profile.js';
+import { getKiroClientProfile } from './client-profile.js';
+import { normalizeCreateResponseError } from './create-response/errors.js';
+import { toCreateResponseRequest } from './create-response/request.js';
+import { FeatureConfigService } from './feature-config.js';
 import type { KiroCredentials } from './model/credentials.js';
 import { credentialEffectiveApiRegion } from './model/credentials.js';
+import type { WireKiroRequest } from './model/requests/kiro.js';
+import { operationRequest, RETRY_HEADERS } from './operation-request.js';
 import {
+  applyRetryHeaders,
   drainBufferBody,
   drainStreamBody,
   type RetryableRequest,
   RetryExecutor,
 } from './retry-executor.js';
 import type { SingleTokenManager } from './token-manager.js';
+import { orderMembers, WIRE_MEMBERS } from './wire-order.js';
 
 /**
  * 上游连接池参数 —— **唯一**构造点，与 `Config.upstreamMaxSockets` 同源。
@@ -52,6 +62,9 @@ export function buildUpstreamAgentOptions(maxSockets: number): https.AgentOption
   return { keepAlive: true, maxSockets, maxFreeSockets: maxSockets };
 }
 
+/** KAS 拉功能开关的超时。 */
+const FEATURE_CONFIG_TIMEOUT_MS = 5_000;
+
 /**
  * Kiro API Provider —— 与上游 Kiro / CodeWhisperer API 通信的核心组件。
  */
@@ -61,6 +74,8 @@ export class KiroProvider {
   private client: AxiosInstance;
   /** 上游调用状态机 —— 三个公共方法都走这一个实例 */
   private executor: RetryExecutor;
+  /** 上游按账号下发的功能开关,决定对话走哪条 API、报哪个会话模式 */
+  private features: FeatureConfigService;
 
   constructor(tokenManager: SingleTokenManager) {
     this.tokenManager = tokenManager;
@@ -69,31 +84,12 @@ export class KiroProvider {
     );
     this.client = axios.create({ timeout: 720_000, httpsAgent });
     this.executor = new RetryExecutor(tokenManager, this.client);
-  }
-
-  /**
-   * KAS 的 GAR 与 InvokeMCP 都 POST 到 runtime host 的根路径,操作由 `x-amz-target` 区分
-   * (Smithy awsJson1_0),不像 V2 那样走 `/generateAssistantResponse` / `/mcp`。
-   */
-  private runtimeUrl(credentials: KiroCredentials): string {
-    return `https://${this.buildHost(credentials)}/`;
+    this.features = new FeatureConfigService(() => this.fetchFeatureConfiguration());
   }
 
   /** host header（按凭据 region 动态构造） */
   private buildHost(credentials: KiroCredentials): string {
     return `runtime.${credentialEffectiveApiRegion(credentials, this.tokenManager.config())}.kiro.dev`;
-  }
-
-  /** 把凭据里的 profileArn 注入到请求体 JSON 里 */
-  static injectProfileArn(requestBody: string, profileArn: string | undefined): string {
-    if (!profileArn) return requestBody;
-    try {
-      const json = JSON.parse(requestBody);
-      json.profileArn = profileArn;
-      return JSON.stringify(json);
-    } catch {
-      return requestBody;
-    }
   }
 
   // ========================================================================
@@ -102,7 +98,7 @@ export class KiroProvider {
 
   /** 发送非流式 API 请求（响应体是 arraybuffer）。 */
   async callApi(requestBody: string): Promise<AxiosResponse> {
-    return this.executor.execute(this.buildMainApiRequest(requestBody, false));
+    return this.executor.execute(await this.buildMainApiRequest(requestBody, false));
   }
 
   /**
@@ -111,7 +107,7 @@ export class KiroProvider {
    * `Config.abortUpstreamOnDisconnect`）。默认 undefined = 不可取消。
    */
   async callApiStream(requestBody: string, signal?: AbortSignal): Promise<AxiosResponse> {
-    return this.executor.execute(this.buildMainApiRequest(requestBody, true, signal));
+    return this.executor.execute(await this.buildMainApiRequest(requestBody, true, signal));
   }
 
   /** 发送 MCP API 请求（WebSearch 等工具走这条路径）。 */
@@ -123,29 +119,86 @@ export class KiroProvider {
   // RetryableRequest 构造
   // ========================================================================
 
-  /** 主 API（generateAssistantResponse）的 RetryableRequest */
-  private buildMainApiRequest(
+  /** 主对话的 RetryableRequest:按功能开关选 CreateResponse 或 GAR。 */
+  private async buildMainApiRequest(
     requestBody: string,
     isStream: boolean,
     signal?: AbortSignal,
-  ): RetryableRequest {
-    return {
+  ): Promise<RetryableRequest> {
+    const { credentials } = await this.tokenManager.acquireContext();
+    const routing = await this.features.resolve(credentials.profileArn);
+    const profileMode = getKiroClientProfile().kas.body.agentMode;
+    const mainMode = routing.mainAgentMode ?? profileMode;
+    const operation = routing.createResponse ? 'createResponse' : 'generateAssistantResponse';
+    const drain = isStream ? drainStreamBody : drainBufferBody;
+    const common = {
       label: isStream ? 'Stream' : 'Non-stream',
       body: requestBody,
-      buildUrl: (c) => this.runtimeUrl(c),
-      buildHost: (c) => this.buildHost(c),
-      buildHeaders: (_c, token, host) => buildKasHeaders('generateAssistantResponse', token, host),
-      transformBody: (body, credentials) =>
-        KiroProvider.injectProfileArn(body, credentials.profileArn),
+      operation,
+      buildHost: (c: KiroCredentials) => this.buildHost(c),
       axiosConfig: {
-        responseType: isStream ? 'stream' : 'arraybuffer',
+        responseType: isStream ? ('stream' as const) : ('arraybuffer' as const),
         // 客户端断连时主动取消 in-flight 请求（经 retry-executor 的 `...axiosConfig`
         // 透传给 `client.post`）。`undefined` 被 axios 视为「无 signal」= 不可取消，
         // 故直接透传无需条件包裹。省 credit，见 Config.abortUpstreamOnDisconnect。
         signal,
       },
-      readErrorBody: isStream ? drainStreamBody : drainBufferBody,
+    } satisfies Partial<RetryableRequest>;
+    const withMode = (body: string) =>
+      withMainMode(JSON.parse(body) as WireKiroRequest, profileMode, mainMode);
+
+    if (routing.createResponse) {
+      return {
+        ...common,
+        extraHeaders: (c): Record<string, string> =>
+          c.profileArn ? { 'x-amzn-kiro-profile': c.profileArn } : {},
+        transformBody: (body, c) =>
+          JSON.stringify(
+            toCreateResponseRequest(withMode(body), {
+              profileArn: c.profileArn,
+              modeIdentifier: mainMode,
+            }),
+          ),
+        readErrorBody: async (r) => normalizeCreateResponseError(r.status, await drain(r)),
+      };
+    }
+    return {
+      ...common,
+      extraHeaders: () => ({ 'x-amzn-kiro-mode-identifier': mainMode }),
+      transformBody: (body, c) =>
+        JSON.stringify(
+          withProfileArn(withMode(body), c.profileArn, WIRE_MEMBERS.generateAssistantResponse),
+        ),
+      readErrorBody: drain,
     };
+  }
+
+  /**
+   * 拉一次功能开关。不走 `RetryExecutor`:KAS 对它只发一次(`max=1`)、失败沿用旧值,不该触发对话
+   * 路径的错误分类与换 token 重试。
+   */
+  private async fetchFeatureConfiguration(): Promise<unknown> {
+    const { credentials, token } = await this.tokenManager.acquireContext();
+    const profile = getKiroClientProfile();
+    const { url, headers, transport } = operationRequest(
+      'getFeatureConfiguration',
+      this.buildHost(credentials),
+      token,
+    );
+    applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS.getFeatureConfiguration);
+    const body = withProfileArn(
+      { origin: profile.kas.body.origin, version: profile.kiroCliVersion },
+      credentials.profileArn,
+      WIRE_MEMBERS.getFeatureConfiguration,
+    );
+    const response = await this.client.post(url, JSON.stringify(body), {
+      headers,
+      timeout: FEATURE_CONFIG_TIMEOUT_MS,
+      validateStatus: () => true,
+      transport,
+    });
+    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    return response.data;
   }
 
   /** MCP API（invokeMcp）的 RetryableRequest */
@@ -153,52 +206,31 @@ export class KiroProvider {
     return {
       label: 'MCP',
       body: requestBody,
-      buildUrl: (c) => this.runtimeUrl(c),
+      operation: 'invokeMcp',
       buildHost: (c) => this.buildHost(c),
-      buildHeaders: (_c, token, host) => buildKasHeaders('invokeMcp', token, host),
-      transformBody: (body, credentials) =>
-        KiroProvider.injectProfileArn(body, credentials.profileArn),
-      kiroAttemptHeader: false,
-      axiosConfig: {
-        // MCP 默认 JSON 响应；无 responseType 覆盖
-      },
+      transformBody: (body, c) =>
+        JSON.stringify(withProfileArn(JSON.parse(body), c.profileArn, WIRE_MEMBERS.invokeMcp)),
+      // MCP 默认 JSON 响应；无 responseType 覆盖
+      axiosConfig: {},
       readErrorBody: drainBufferBody,
     };
   }
 }
 
-// ============================================================================
-// Header builders —— 统一走 kiro-cli client profile 的 kas 身份
-// ============================================================================
+/** 补上 profileArn(没有就不加),顶层键按 `members` 排列(见 `wire-order.ts`)。 */
+export function withProfileArn<T extends object>(
+  req: T,
+  profileArn: string | undefined,
+  members: readonly string[],
+): T & { profileArn?: string } {
+  return orderMembers(profileArn ? { ...req, profileArn } : req, members);
+}
 
-/**
- * KAS 不发 `accept` / `accept-encoding`;axios 会自动补这两个头,显式置 `false` 让它不发
- * (AxiosHeaders 序列化时跳过 false 值,也不会被默认值覆盖)。
- */
-const SUPPRESS_AXIOS_DEFAULTS = { accept: false, 'accept-encoding': false } as const;
-
-/**
- * KAS 请求头:主 API(`GenerateAssistantResponse`)用 `staticHeaders`;MCP(`InvokeMCP`)用
- * `mcpStaticHeaders`——KAS 不给 MCP 发 attribution 头,也不发 `x-amzn-kiro-profile-arn`
- * (profileArn 在 body 里),重试头里不带 `x-kiro-attempt`(见 `buildMcpRequest` 的 `kiroAttemptHeader`)。
- *
- * ⚠ 重试三件套(`amz-sdk-invocation-id` / `amz-sdk-request` / `x-kiro-attempt`)
- * **不在这里**——它们由 `RetryExecutor` 统一注入,因为只有它知道当前是第几次
- * attempt。见 `applyRetryHeaders`。
- */
-function buildKasHeaders(
-  operation: 'generateAssistantResponse' | 'invokeMcp',
-  token: string,
-  host: string,
-): Record<string, string | false> {
-  const profile = getKiroClientProfile();
-  return {
-    ...SUPPRESS_AXIOS_DEFAULTS,
-    ...(operation === 'invokeMcp' ? profile.kas.mcpStaticHeaders : profile.kas.staticHeaders),
-    'x-amz-target': requireKasTarget(profile, operation),
-    'user-agent': renderKasUserAgent(profile),
-    'x-amz-user-agent': renderKasXAmzUserAgent(profile),
-    host,
-    Authorization: `Bearer ${token}`,
-  };
+/** 主会话的 agentMode 换成当前生效的模式;subagent 的 agentMode 是它自己的,不动。 */
+function withMainMode(
+  req: WireKiroRequest,
+  profileMode: string,
+  mainMode: string,
+): WireKiroRequest {
+  return req.agentMode === profileMode ? { ...req, agentMode: mainMode } : req;
 }

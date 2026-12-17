@@ -51,7 +51,7 @@ async function finish(events: Event[], ctx = makeContext()): Promise<SseEvent[]>
 }
 
 function reduce(frames: Buffer[]) {
-  return reduceKiroResponse(Buffer.concat(frames), MODEL, false, new Map(), undefined);
+  return reduceKiroResponse({ body: Buffer.concat(frames) }, MODEL, false, new Map(), undefined);
 }
 
 function withSpies<T>(

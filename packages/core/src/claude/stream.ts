@@ -9,7 +9,7 @@ import type { Event, KiroMeteringData } from '../kiro/model/events/base.js';
 import { type HookBus, UsageFinishEventImpl } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
 import { getRequestContext } from '../shared/request-context.js';
-import { clientModelHasEncryptedReasoning, mapModel, resolveContextUsage } from './converter.js';
+import { mapModel, resolveContextUsage } from './converter.js';
 import {
   type LegacyThinkingBoundaryReason,
   LegacyThinkingDecoder,
@@ -853,10 +853,10 @@ export class StreamContext {
   sawReasoningContent: boolean;
   reasoningBlockIndex: number | undefined;
   /**
-   * GPT 的推理(`{text:"...", signature}` 或 `{redactedContent}`)是不透明的:文本只是占位,
-   * 绝不作为 thinking 展示,但要原样保留供下一轮回传(见 `stream/opaque-reasoning.ts`)。只对 GPT
-   * 模型建;Claude 走 `processReasoningContent` 的明文 thinking 路径。
-   * ⚠ GPT 的这一帧在 tool_use **之后**、响应末尾才到,消费方只能在收尾时读 `opaqueReasoning`。
+   * GPT / ergo 的签名推理帧(`{text:"...", signature}` 或 `{redactedContent}`)是不透明的:文本只是
+   * 占位,绝不作为 thinking 展示,但要原样保留供下一轮回传(见 `stream/opaque-reasoning.ts`)。
+   * Claude 走 `processReasoningContent` 的明文 thinking 路径,没有这个累积器。
+   * ⚠ 这一帧在 tool_use **之后**、响应末尾才到,消费方只能在收尾时读 `opaqueReasoning`。
    */
   private readonly opaqueReasoningAcc: OpaqueReasoningAccumulator | undefined;
   /**
@@ -928,9 +928,7 @@ export class StreamContext {
     this.legacyThinkingDecoder = thinkingEnabled ? new LegacyThinkingDecoder() : undefined;
     this.sawReasoningContent = false;
     this.reasoningBlockIndex = undefined;
-    this.opaqueReasoningAcc = clientModelHasEncryptedReasoning(model)
-      ? new OpaqueReasoningAccumulator()
-      : undefined;
+    this.opaqueReasoningAcc = OpaqueReasoningAccumulator.forModel(model);
     this.kiroMeteringRaw = undefined;
     this.pendingUpstreamError = undefined;
     this.hookBus = hookBus;
@@ -1047,18 +1045,19 @@ export class StreamContext {
 
     switch (event.kind) {
       case 'AssistantResponse':
+        this.opaqueReasoningAcc?.boundary();
         return this.processAssistantResponse(event.content);
 
       case 'ReasoningContent':
         if (this.opaqueReasoningAcc) {
-          this.opaqueReasoningAcc.push(event);
-          // 不产出可见 thinking,也不算内容:只有 GPT 推理的响应仍按空流处理(契约见
+          // GPT 恒为空串:不产出可见 thinking,也不算内容,只有推理的响应仍按空流处理(契约见
           // test/claude/empty-response-contract.test.ts「encrypted reasoning only」)。
-          return this.processReasoningContent('', undefined);
+          return this.processReasoningContent(this.opaqueReasoningAcc.push(event), undefined);
         }
         return this.processReasoningContent(event.text, event.signature);
 
       case 'ToolUse':
+        this.opaqueReasoningAcc?.boundary();
         return this.processToolUse(event);
 
       case 'Metering': {
@@ -1151,7 +1150,7 @@ export class StreamContext {
    *     `signature_delta` 协议——透传给下游可用于 multi-turn thinking continuation
    *
    * 任意原生帧（含空/redacted）都锁定 native 模式、退掉 legacy decoder——GPT 的
-   * `extractThinking` 虽已由 `clientModelHasEncryptedReasoning` 在 handler 侧静态关掉，
+   * `extractThinking` 虽已由 `responseThinkingEnabled` 在 handler 侧静态关掉，
    * 这条运行时信号是万一模型别名漏判时的最后一道防线。
    *
    * ★ 但空帧只能作废**尚未落定**的 legacy 分类，两条边界不能越:
@@ -1646,12 +1645,14 @@ export class StreamContext {
       events.push(...this.createTextDeltaEvents(' '));
     }
 
-    // GPT 的不透明推理以 `redacted_thinking` 块下发(见 `redactedThinkingBlock`)。它晚于 tool_use
+    // GPT / ergo 的不透明推理以 `redacted_thinking` 块下发(见 `redactedThinkingBlock`)。它晚于 tool_use
     // 到达,只能排在已发的块之后;OpenAI 两个编码器不认这种块,由 Responses 另走 encrypted_content。
     // 错误收尾(emitMessageTerminal=false)不发:那条响应本身不完整,不该进历史。
     const opaque = this.opaqueReasoning;
     const block =
-      emitMessageTerminal && opaque ? redactedThinkingBlock(opaque, this.model) : undefined;
+      emitMessageTerminal && opaque
+        ? redactedThinkingBlock(opaque, this.model, this.sawCompletedToolUse)
+        : undefined;
     if (block) {
       events.push(...this.stateManager.closeOpenBlocks());
       const idx = this.stateManager.nextBlockIndex();

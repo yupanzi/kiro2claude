@@ -12,11 +12,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Config } from '../model/config.js';
 import { getLogger, logger } from '../shared/logger.js';
 import { extractRetryAfter } from '../shared/retry-after.js';
-import {
-  getKiroClientProfile,
-  renderShellUserAgent,
-  renderShellXAmzUserAgent,
-} from './client-profile.js';
+import { getKiroClientProfile } from './client-profile.js';
 import type { KiroCredentials } from './model/credentials.js';
 import {
   credentialEffectiveApiRegion,
@@ -24,6 +20,7 @@ import {
 } from './model/credentials.js';
 import type { TokenRefreshRequest, TokenRefreshResponse } from './model/token-refresh.js';
 import type { UsageLimitsResponse } from './model/usage-limits.js';
+import { operationRequest, RETRY_HEADERS } from './operation-request.js';
 import { applyRetryHeaders } from './retry-executor.js';
 import {
   reloadFromSqlite,
@@ -247,10 +244,12 @@ export async function refreshToken(
 /**
  * 拉取使用额度（纯透传上游）。
  *
- * 使用 kiro-cli client profile 构造请求头，走 Smithy awsJson1_0 协议
- * （POST / + x-amz-target）。注意：GetUsageLimits 属于 codewhispererruntime
- * 非流式服务，endpoint 和 streaming 不同：
- *   - streaming → `runtime.{region}.kiro.dev`
+ * 照 kiro-cli 的 Rust 外壳在 `kiro-cli whoami` 里发的那一条:Smithy awsJson1_0
+ * （POST / + x-amz-target）。KAS 自己也查额度,但走控制面
+ * （`KiroControlPlaneBearerService`,`management.{region}.kiro.dev`）且不要邮箱;网关要把邮箱
+ * 一并透传给 `/kiro/usage`,所以用外壳这条。GetUsageLimits 属于 codewhispererruntime
+ * 非流式服务，endpoint 和对话不同：
+ *   - 对话 → `runtime.{region}.kiro.dev`
  *   - runtime   → `codewhisperer.{region}.amazonaws.com`（us-east-1）
  *                  `q.{region}.amazonaws.com`（gov / eu 等）
  *
@@ -267,39 +266,29 @@ export async function getUsageLimits(
   const region = credentialEffectiveApiRegion(credentials, config);
   const host = runtimeServiceHost(region);
 
-  const profile = getKiroClientProfile();
-  const headers: Record<string, string> = {
-    ...profile.shell.staticHeaders,
-    'x-amz-target': profile.shell.amzTargets.getUsageLimits,
-    'user-agent': renderShellUserAgent(profile),
-    'x-amz-user-agent': renderShellXAmzUserAgent(profile),
-    host,
-    Authorization: `Bearer ${token}`,
-  };
-  // 单次调用(不重试),但格式仍走 `applyRetryHeaders`:手写 `attempt=1; max=1` 字面量会让
-  // 同一份 wire 语法散在两处、改一处就漂移。⚠ 本端点没有 `x-kiro-attempt` 的抓包证据,
-  // 故不发:补一个没抓到过的头等于凭空改画像。
+  const { url, headers, transport } = operationRequest('getUsageLimits', host, token);
+  // 网关单次调用(不重试),头仍照抄 kiro-cli 声明的 `max=3`。⚠ 本端点没有
+  // `x-amzn-kiro-attempt` 的抓包证据,故不发:补一个没抓到过的头等于凭空改画像。
   // 该路径**故意**不走 RetryExecutor:它抛 ProviderError,而 `/kiro/usage` 与
   // plugin capability 都按 KiroHttpError 分流(见 routes/kiro.ts translateUsageError),
   // 且 executor 的 body 分类器是按 messages 端点的错误体设计的。要统一得连错误语义
   // 一起迁,那是独立的一次改动,不是这里顺手能带的。
-  applyRetryHeaders(headers, uuidv4(), 1, { maxAttempts: 1, kiroAttemptHeader: false });
+  applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS.getUsageLimits);
 
-  // kiro-cli 把 profileArn / isEmailRequired 同时放在 query string 和 body 里
-  // （双写模式，和 ListAvailableModels 一致）。body 里不需要 origin / resourceType。
-  const body: Record<string, unknown> = { isEmailRequired: true };
-  const query = new URLSearchParams({ isEmailRequired: 'true' });
-  if (credentials.profileArn) {
-    body.profileArn = credentials.profileArn;
-    query.set('profileArn', credentials.profileArn);
-  }
+  // kiro-cli 把同一组参数同时放在 query string 和 body 里,顺序也相同。
+  const params = {
+    ...(credentials.profileArn ? { profileArn: credentials.profileArn } : {}),
+    origin: getKiroClientProfile().kas.body.origin,
+  };
+  const body = { ...params, isEmailRequired: true };
+  const query = new URLSearchParams({ ...params, isEmailRequired: 'true' });
 
-  const url = `https://${host}/?${query.toString()}`;
   const client = axios.create({ timeout: 60_000 });
 
-  const response = await client.post(url, body, {
+  const response = await client.post(`${url}?${query.toString()}`, body, {
     headers,
     validateStatus: () => true,
+    transport,
   });
 
   const status = response.status;

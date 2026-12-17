@@ -26,7 +26,7 @@ import {
 } from '../claude/stream.js';
 import type { ToolTextRegistry } from '../claude/tool-call-text.js';
 import { eventFromFrame } from '../kiro/model/events/base.js';
-import { EventStreamDecoder } from '../kiro/parser/decoder.js';
+import { createUpstreamDecoder } from '../kiro/parser/upstream-decoder.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
@@ -229,7 +229,7 @@ export async function runOpenAiStream<E extends StreamEncoder>(
       }
     }, STREAM_COMMIT_TIMEOUT_MS);
 
-    const decoder = new EventStreamDecoder();
+    const decoder = createUpstreamDecoder(response);
     streamStart = Date.now();
 
     try {

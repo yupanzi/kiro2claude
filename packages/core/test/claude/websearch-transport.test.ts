@@ -182,7 +182,10 @@ describe('WebSearch transport and failure semantics', () => {
         },
       ],
     });
-    expect(JSON.parse(callMcp.mock.calls[0]![0]).params.arguments.query).toBe('latest query');
+    const sent = JSON.parse(callMcp.mock.calls[0]![0]);
+    expect(sent.params.arguments.query).toBe('latest query');
+    // KAS:`web_search_<toolUseId>`,没有时间戳 / 随机后缀
+    expect(sent.id).toMatch(/^web_search_toolu_bdrk_01[A-Za-z0-9]{22}$/);
   });
 
   it.each([

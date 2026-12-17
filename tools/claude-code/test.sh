@@ -480,6 +480,9 @@ case_03_tool_use() {
     workspace=$(mktemp -d -t kiro2claude-cc-ws-XXXXXX)
     WORKSPACE_TEMPDIRS+=("$workspace")
     echo "purplemonkey" > "$workspace/secret.txt"
+    # mktemp 目录是 0700;Linux 上容器用户与宿主机 uid 不同,不放开就读不到(macOS 的挂载不受影响)
+    chmod 755 "$workspace"
+    chmod 644 "$workspace/secret.txt"
 
     stderr_file=$(mktemp -t kiro2claude-cc-stderr-XXXXXX)
     STDERR_TEMPFILES+=("$stderr_file")

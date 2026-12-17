@@ -80,6 +80,11 @@ export const UNSUPPORTED_DOCUMENT_PLACEHOLDER =
   'so it was not delivered to the model. If its contents matter, extract the text yourself ' +
   '(e.g. via a shell tool like `pdftotext`, or a PDF/Office parsing library) and resend it as plain text.]';
 
+/** 发给仅文本模型(`TEXT_ONLY_MODELS`)的图片的替代文本,理由见 `omitImages`。 */
+export const UNSUPPORTED_IMAGE_PLACEHOLDER =
+  '[An image was attached here, but the current model accepts text input only, so it was not delivered. ' +
+  'If its contents matter, obtain them as text or say that the image cannot be viewed.]';
+
 /**
  * 补给孤儿 tool_use 的 tool_result 文案(见 synthesizeMissingToolResults)。写给
  * **模型**看,不是给人看:说清这次调用没有结果、别当成功、也别无脑重跑。措辞保持
@@ -197,6 +202,7 @@ function mapClaudeFamily(lower: string, family: ClaudeFamily): string | undefine
  *
  * - Claude:家族名(sonnet / opus / haiku)+ 紧挨它的版本号查 `CLAUDE_FAMILIES`,见 `mapClaudeFamily`
  * - gpt … sol/terra/luna -> gpt-5.6-{sol,terra,luna}
+ * - ergo -> amazon-ergo(Amazon Ergo 1.0 预览;上游 id 不带版本号)
  *
  * GPT-5.6（OpenAI，kiro-cli 2.12.1 起）走与 Claude **完全相同**的上游
  * conversationState wire，唯一差异就是这里映射出的 modelId。判别子用唯一
@@ -220,8 +226,15 @@ export function mapModel(model: string): string | undefined {
     if (lower.includes('codex')) return 'gpt-5.6-sol';
     return undefined;
   }
+  if (lower.includes('ergo')) return ERGO_MODEL_ID;
   return undefined;
 }
+
+/** Amazon Ergo 1.0(预览):仅文本输入、1M 窗口、思考常开、推理经签名信封回传。 */
+const ERGO_MODEL_ID = 'amazon-ergo';
+
+/** 上游 `supportedInputTypes` 没有 IMAGE 的模型:图片发过去回 400 `IMAGE_FORMAT_UNSUPPORTED`。 */
+const TEXT_ONLY_MODELS: ReadonlySet<string> = new Set([ERGO_MODEL_ID]);
 
 // ============================================================================
 // Native reasoning support
@@ -246,6 +259,9 @@ export function mapModel(model: string): string | undefined {
  * GPT-5.6 走 `additionalModelRequestFields.reasoning.effort`;其 reasoning 不透明(V3 回
  * `{text:"...", signature}`,文本只是占位),不作为 thinking 展示、只经信封回传——见 stream.ts
  * `opaqueReasoning`。
+ *
+ * amazon-ergo 也走 `reasoning.effort`,但取值没有 none(见 `MODELS_THINKING_ALWAYS_ON`);响应先回一段
+ * 不带签名的明文摘要(可展示),末尾再回同 GPT 的占位签名帧(只回传)。
  */
 export const MODELS_WITH_NATIVE_REASONING: ReadonlySet<string> = new Set([
   'claude-opus-5',
@@ -259,6 +275,7 @@ export const MODELS_WITH_NATIVE_REASONING: ReadonlySet<string> = new Set([
   'gpt-5.6-sol',
   'gpt-5.6-terra',
   'gpt-5.6-luna',
+  ERGO_MODEL_ID,
 ]);
 
 /** 原生集合里 `output_config.effort` 没有 xhigh 的模型(上游 schema),降到 high。opus-4.6 同样没有但不在原生集合,不列。 */
@@ -269,11 +286,12 @@ const MODELS_WITHOUT_XHIGH: ReadonlySet<string> = new Set(['claude-sonnet-4.6'])
  * `ValidationException`(2026-09-27 直打 opus-5.5)。客户端发 `disabled` 时按 adaptive 发,而不是把
  * 必 400 的请求送上去;客户端没给 effort 时取 low——Anthropic 文档对这类模型「想关思考」给的替代写法
  * 就是 adaptive + low,按模型默认反而比显式 low 想得更多。客户端的 `between_tools` 已在
- * `normalizeThinking` 归一成 disabled。
+ * `normalizeThinking` 归一成 disabled。amazon-ergo 同理:`reasoning.effort` 没有 none(2026-12-17 直打 400)。
  */
 const MODELS_THINKING_ALWAYS_ON: ReadonlySet<string> = new Set([
   'claude-opus-5.5',
   'claude-sonnet-5.5',
+  ERGO_MODEL_ID,
 ]);
 
 /** 「是不是 GPT 家族」的唯一判定(入参是 mapped modelId):决定 wire 形态、context window 与加密 reasoning 路径。 */
@@ -348,14 +366,25 @@ export function responseThinkingEnabled(
   return effectiveThinking(thinking, mapped)?.type === 'adaptive';
 }
 
+/** 关思考时 effort 的上限:KAS 把 xhigh / max 压到其余档位里最高的 high。 */
+function capEffortForThinkingOff(effort: EffortLevel): EffortLevel {
+  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
+}
+
 /**
  * `thinking` + `output_config` → 请求顶层 `additionalModelRequestFields`(effort 唯一生效的位置,
- * 形状见 `requests/kiro.ts`),按 `effectiveThinking`:
+ * 形状见 `requests/kiro.ts`),按 `effectiveThinking`,逐条同 KAS:
  *   - 非原生模型 → undefined(不发,沿用上游默认);
- *   - `disabled` → Claude `{thinking:{type:"disabled"}}` / GPT `{reasoning:{effort:"none"}}`;
- *   - `adaptive`(含未提时的默认)→ Claude `{thinking:{type:"adaptive", display?},
- *     output_config:{effort}}` / GPT `{reasoning:{effort}}`;sonnet-4.6 无 xhigh → 降 high;
- *     `MODELS_THINKING_ALWAYS_ON` 收到 `disabled` 时 effort 缺省取 low。
+ *   - Claude `adaptive`(含未提时的默认)→ `{output_config:{effort}, thinking:{type:"adaptive", display?}}`;
+ *     sonnet-4.6 无 xhigh → 降 high;
+ *   - Claude `disabled` → 同样带 effort(`capEffortForThinkingOff`)+ `thinking:{type:"disabled"}`:effort
+ *     还管着正文的详略,不因为关了思考就丢;
+ *   - Claude 常开模型(`MODELS_THINKING_ALWAYS_ON`)只发 effort,`thinking.type` 不发——KAS 只给能开能关
+ *     的模型发它。客户端指定了 `display` 时例外:上游要求 display 必须和 type 同时出现。收到 `disabled`
+ *     时 effort 缺省取 low;
+ *   - GPT → `{reasoning:{effort}}`,`disabled` → `{reasoning:{effort:"none"}}`;
+ *   - amazon-ergo → 只在客户端指定了 effort(或 `disabled` → low)时发 `{reasoning:{effort}}`,否则不发:
+ *     它的 schema 用 pattern 而不是 enum 列档位,KAS 认不出档位、从不发这个字段。
  */
 export function buildAdditionalModelRequestFields(
   req: Pick<MessagesRequest, 'thinking' | 'output_config'>,
@@ -363,49 +392,56 @@ export function buildAdditionalModelRequestFields(
 ): AdditionalModelRequestFields | undefined {
   if (!usesNativeReasoning(mappedModelId)) return undefined;
   const thinking = effectiveThinking(req.thinking, mappedModelId);
-  const isGpt = isGptModelId(mappedModelId);
-  if (thinking?.type !== 'adaptive') {
-    return isGpt ? { reasoning: { effort: 'none' } } : { thinking: { type: 'disabled' } };
+  const disabled = thinking?.type !== 'adaptive';
+  const alwaysOn = MODELS_THINKING_ALWAYS_ON.has(mappedModelId);
+  const fallback = alwaysOn && req.thinking?.type === 'disabled' ? 'low' : undefined;
+
+  if (mappedModelId === ERGO_MODEL_ID) {
+    const requested = req.output_config?.effort ?? fallback;
+    return requested !== undefined && isEffortLevel(requested)
+      ? { reasoning: { effort: requested } }
+      : undefined;
   }
-  // 走到这里还是 disabled,只可能是常开模型被 effectiveThinking 改成了 adaptive
-  const effort = resolveEffort(
-    req.output_config,
-    mappedModelId,
-    req.thinking?.type === 'disabled' ? 'low' : undefined,
-  );
-  if (isGpt) return { reasoning: { effort } };
+  const effort = resolveEffort(req.output_config, mappedModelId, fallback);
+  if (isGptModelId(mappedModelId)) return { reasoning: { effort: disabled ? 'none' : effort } };
+  if (disabled) {
+    return {
+      output_config: { effort: capEffortForThinkingOff(effort) },
+      thinking: { type: 'disabled' },
+    };
+  }
   const clamped = effort === 'xhigh' && MODELS_WITHOUT_XHIGH.has(mappedModelId) ? 'high' : effort;
+  if (alwaysOn && !thinking.display) return { output_config: { effort: clamped } };
   return {
-    thinking: { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) },
     output_config: { effort: clamped },
+    thinking: { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) },
   };
 }
 
 /**
- * 客户端模型名(**未映射**)是否走**不透明 reasoning** 原生路径(GPT-5.6 系列:V3 回
- * `{text:"...", signature}`,文本只是占位,推理在签名的密文里)。先 mapModel 再判。
+ * 推理以**不透明签名帧**回传的模型(`{text:"...", signature}`,文本只是占位、推理在签名的密文里),
+ * 按客户端模型名(**未映射**)判定。决定 `OpaqueReasoningAccumulator` 怎么分流推理帧:
+ *   - `all`(GPT-5.6):没有可展示的内容,所有推理帧都只进信封;
+ *   - `signed`(amazon-ergo):带签名的帧进信封,不带签名的文本是明文摘要、照常作为 thinking 展示;
+ *   - undefined:推理本身就是明文(Claude 原生,签名随 thinking 块走),或没有推理,或未知模型
+ *     (convertRequest 已先拒)。
  *
- * handler 侧据此在计算 `extractThinking` 时提前关掉 legacy `<thinking>` 解码:GPT
- * 没有可展示的 thinking，静态判定能从响应开始就选择纯文本模式，即使上游
- * reasoning event 缺失或晚到也不会暂存/误解可见输出里的字面 `<thinking>`。流式与非流式
- * 也据此把 GPT 的推理帧交给 `OpaqueReasoningAccumulator`。
- *
- * ⚠ **仅限 GPT**:Claude 原生 reasoning(4.7/4.8)是**明文**,靠运行时
- * 原生 event 运行时锁定 native 模式,且**必须** `thinkingEnabled=true` 才能维持
- * thinking→text 的 content block 顺序(`generateInitialEvents` 在 thinkingEnabled=false
- * 时会提前开 text block,把 thinking block 挤到其后——实测 e2e 流式顺序断言失败)。
- * 所以绝不能把 Claude 原生模型纳入此判定。未知模型 → false(convertRequest 已先拒)。
+ * ⚠ 绝不能把 Claude 原生模型纳入:它们靠 `thinkingEnabled=true` 维持 thinking→text 的 content block
+ * 顺序(`generateInitialEvents` 在 thinkingEnabled=false 时会提前开 text block,把 thinking block 挤到
+ * 其后——实测 e2e 流式顺序断言失败)。
  */
-export function clientModelHasEncryptedReasoning(clientModel: string): boolean {
+export function opaqueReasoningMode(clientModel: string): 'all' | 'signed' | undefined {
   const mapped = mapModel(clientModel);
-  return mapped !== undefined && isGptModelId(mapped);
+  if (mapped === undefined) return undefined;
+  if (isGptModelId(mapped)) return 'all';
+  return mapped === ERGO_MODEL_ID ? 'signed' : undefined;
 }
 
 /**
  * Get context window size for a model.
  *
- * Kiro 上的 Claude 模型都是 1M 窗口(上游 `ListAvailableModels` 的 tokenLimits.maxInputTokens);将来出现
- * 非 1M 的 Claude 模型时再按模型分表。GPT-5.6 系列的分母随上游漂移、逐账号灰度:默认
+ * Kiro 上的 Claude 模型与 amazon-ergo 都是 1M 窗口(上游 `ListAvailableModels` 的
+ * tokenLimits.maxInputTokens);将来出现非 1M 的 Claude 模型时再按模型分表。GPT-5.6 系列的分母随上游漂移、逐账号灰度:默认
  * `DEFAULT_GPT_CONTEXT_WINDOW`,可由 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW` 覆盖。认不出的模型走 200K。
  *
  * ★ 返回值是 `resolveContextUsage` 反推 input_tokens 的**乘数**——上游改窗口不报错、
@@ -1038,6 +1074,29 @@ function processMessageContent(
     images,
     toolResults,
   };
+}
+
+/**
+ * 仅文本模型:图片块(消息级与 tool_result 里的)换成 `UNSUPPORTED_IMAGE_PLACEHOLDER`。原样上送会让
+ * 整个会话从此每轮 400——图片留在历史里,用户换提问也绕不开;静默丢弃则模型不知道少了东西。
+ */
+function omitImages(messages: ClaudeMessage[]): ClaudeMessage[] {
+  let omitted = 0;
+  const visit = (content: unknown): unknown => {
+    if (!Array.isArray(content)) return content;
+    return content.map((item) => {
+      const block = item as ContentBlock | null;
+      if (block?.type === 'image') {
+        omitted++;
+        return { type: 'text', text: UNSUPPORTED_IMAGE_PLACEHOLDER };
+      }
+      return block?.type === 'tool_result' ? { ...block, content: visit(block.content) } : item;
+    });
+  };
+  const result = messages.map((m) => ({ ...m, content: visit(m.content) }) as ClaudeMessage);
+  if (omitted === 0) return messages;
+  getLogger().warn({ msg: 'replacing images for a text-only model', omitted_image_count: omitted });
+  return result;
 }
 
 /** Get image format from media_type */
@@ -2111,6 +2170,9 @@ export function convertRequest(
       `Unsupported message role: ${String(unsupportedRole.role)}`,
     );
   }
+
+  // 2.28. 仅文本模型收不了图片,换成占位文本(见 omitImages)
+  if (TEXT_ONLY_MODELS.has(modelId)) foldedMessages = omitImages(foldedMessages);
 
   // 2.3. 历史去污染：剥掉 assistant 历史文本里泄漏的工具调用标记块，阻断
   // 模型模仿坏格式的自我污染循环（详见 stripLeakedToolCallsFromAssistantHistory）。
