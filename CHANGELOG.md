@@ -1,3 +1,10 @@
+## [1.15.2](https://github.com/yupanzi/kiro2claude/compare/v1.15.1...v1.15.2) (2026-12-18)
+
+
+### Performance Improvements
+
+* **core:** 请求对象直接交给发送层 ([468bbb4](https://github.com/yupanzi/kiro2claude/commit/468bbb4b1267fe8cb457adc4d05ea7841d693667))
+
 ## [1.15.1](https://github.com/yupanzi/kiro2claude/compare/v1.15.0...v1.15.1) (2026-12-17)
 
 
