@@ -1,0 +1,12 @@
+# 2.0.0 (2026-12-18)
+
+v2 从一个新的根提交开始。v1 归档在 [`v1`](https://github.com/yupanzi/kiro2claude/tree/v1) 分支,最后一个版本是 [v1.15.2](https://github.com/yupanzi/kiro2claude/releases/tag/v1.15.2),不再维护。
+
+### ⚠ BREAKING CHANGES
+
+* **core:** 只支持 README「支持的模型」表里的 8 个模型(Claude Opus / Sonnet / Haiku 5.5、Claude Sonnet 5、GPT-5.6 Sol / Terra / Luna、amazon-ergo)。表外的模型名一律返回 400,不再映射到别的模型:claude-opus-4-6、claude-opus-5、claude-sonnet-4-6、claude-haiku-4-5、不带版本号的 claude-opus、非 5.6 的 GPT(如 gpt-5.5-sol)、gpt-*-codex 别名等。
+* **core:** 响应正文里的 `<thinking>...</thinking>` 不再拆成 thinking 块,原样作为文本返回;`KIRO2CLAUDE_EXTRACT_THINKING` 已移除,设置后被忽略。
+
+### Bug Fixes
+
+* **core:** 带 hosted web_search 工具的请求也先校验模型名,表外的模型返回 400。
