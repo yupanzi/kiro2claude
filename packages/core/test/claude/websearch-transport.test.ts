@@ -23,7 +23,7 @@ const request: MessagesRequest = {
 };
 
 async function run(payload: MessagesRequest, result: unknown = success, error?: unknown) {
-  const callMcp = vi.fn(async (_body: string) => {
+  const callMcp = vi.fn(async (_request: object) => {
     if (error) throw error;
     return { data: result } as AxiosResponse;
   });
@@ -182,7 +182,10 @@ describe('WebSearch transport and failure semantics', () => {
         },
       ],
     });
-    const sent = JSON.parse(callMcp.mock.calls[0]![0]);
+    const sent = callMcp.mock.calls[0]![0] as {
+      id: string;
+      params: { arguments: { query: string } };
+    };
     expect(sent.params.arguments.query).toBe('latest query');
     // KAS:`web_search_<toolUseId>`,没有时间戳 / 随机后缀
     expect(sent.id).toMatch(/^web_search_toolu_bdrk_01[A-Za-z0-9]{22}$/);

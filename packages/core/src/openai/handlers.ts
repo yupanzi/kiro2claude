@@ -4,7 +4,7 @@
  *   - POST /chat/completions
  *
  * 复用 claude 链路:convertOpenAiRequest → convertRequest(全部历史/配对/
- * native reasoning 注入)→ serializeKiroRequest → provider。仅请求/响应的
+ * native reasoning 注入)→ toKiroRequest → provider。仅请求/响应的
  * 协议翻译是 OpenAI 特有。deps 与 Claude 完全同集(PostMessagesDeps)。
  */
 
@@ -19,7 +19,6 @@ import {
 import { captureEmptyRequest, type MessageHandlerResult } from '../claude/empty-capture.js';
 import type { PostMessagesDeps } from '../claude/handlers.js';
 import { buildToolTextRegistry } from '../claude/tool-call-text.js';
-import { serializeKiroRequest } from '../kiro/model/requests/kiro.js';
 import { getLogger } from '../shared/logger.js';
 import { getRequestContext } from '../shared/request-context.js';
 import { countAllTokens } from '../token.js';
@@ -113,15 +112,6 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
 
     const kiroRequest = toKiroRequest(conversionResult);
 
-    let requestBody: string;
-    try {
-      requestBody = serializeKiroRequest(kiroRequest);
-    } catch (e) {
-      log.error({ msg: 'openai serialization failed', error: String(e) });
-      reply.status(500).send(createOpenAiError(`Serialization failed: ${e}`, 'api_error'));
-      return;
-    }
-
     const inputTokens = await countAllTokens(
       payload.model,
       payload.system,
@@ -137,7 +127,7 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
     if (stream) {
       result = await handleOpenAiStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,
@@ -151,7 +141,7 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
     } else {
       result = await handleOpenAiNonStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,

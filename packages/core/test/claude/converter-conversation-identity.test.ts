@@ -10,10 +10,12 @@ import { describe, expect, it } from 'vitest';
 import { type ClientSession, convertRequest } from '../../src/claude/converter.js';
 import type { MessagesRequest } from '../../src/claude/types.js';
 import { deriveConversationId } from '../../src/kiro/model/requests/conversation.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerClaudeRoutes } from '../../src/routes/claude.js';
 import { buildAssistantResponseFrame, completedFrames } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 const SESSION_UUID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b';
 
@@ -159,8 +161,8 @@ describe('Messages route: x-claude-code-agent-id reaches the identity mapping', 
         registerClaudeRoutes(instance, {
           apiKey: 'test-key',
           kiroProvider: {
-            callApi: async (body: string) => {
-              bodies.push(JSON.parse(body));
+            callApi: async (request: KiroRequest) => {
+              bodies.push(JSON.parse(wireJson(request)));
               return {
                 data: Buffer.concat(completedFrames(buildAssistantResponseFrame('ok'))),
               } as AxiosResponse;

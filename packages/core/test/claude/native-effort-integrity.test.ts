@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import type { AxiosResponse } from 'axios';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerClaudeRoutes } from '../../src/routes/claude.js';
@@ -15,6 +16,7 @@ import {
   encodeEventStreamFrame,
   parseSseEvents,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 const levels = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const models = ['claude-opus-5', 'gpt-5.6-sol'] as const;
@@ -27,7 +29,8 @@ describe.each(protocols)('%s native effort and reasoning failure boundaries', (p
     model,
     effort,
   }) => {
-    const callApiStream = vi.fn(async (requestBody: string) => {
+    const callApiStream = vi.fn(async (request: KiroRequest) => {
+      const requestBody = wireJson(request);
       // Assert the converter's actual outgoing fields, not the request label.
       const wire = JSON.parse(requestBody);
       const userInput = wire.conversationState.currentMessage.userInputMessage;
@@ -124,7 +127,8 @@ describe('claude native model with thinking omitted', () => {
     true,
     false,
   ])('stream=%s: upstream gets adaptive, thinking block comes first', async (stream) => {
-    const callApiStream = vi.fn(async (requestBody: string) => {
+    const callApiStream = vi.fn(async (request: KiroRequest) => {
+      const requestBody = wireJson(request);
       expect(JSON.parse(requestBody).additionalModelRequestFields).toEqual({
         thinking: { type: 'adaptive' },
         output_config: { effort: 'high' },
@@ -145,8 +149,8 @@ describe('claude native model with thinking omitted', () => {
           apiKey: 'test-key',
           kiroProvider: {
             callApiStream,
-            callApi: async (body: string) => {
-              const res = await callApiStream(body);
+            callApi: async (request: KiroRequest) => {
+              const res = await callApiStream(request);
               const chunks: Buffer[] = [];
               for await (const c of res.data as AsyncIterable<Buffer>) chunks.push(c);
               return { ...res, data: Buffer.concat(chunks) };

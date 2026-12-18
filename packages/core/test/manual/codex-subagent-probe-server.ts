@@ -32,6 +32,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { AxiosResponse } from 'axios';
 import Fastify from 'fastify';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerOpenAiRoutes } from '../../src/routes/openai.js';
@@ -40,6 +41,7 @@ import {
   buildToolUseFrame,
   completedFrames,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 type Obj = Record<string, any>;
 
@@ -251,7 +253,8 @@ for (const kind of cases) {
       };
 
       const provider = {
-        async callApiStream(requestBody: string) {
+        async callApiStream(request: KiroRequest) {
+          const requestBody = wireJson(request);
           recordTaskBodyDelivery(requestBody);
           const frames = nextFrames();
           const data = (async function* () {
@@ -259,7 +262,8 @@ for (const kind of cases) {
           })();
           return { data, status: 200, headers: {} } as AxiosResponse;
         },
-        async callApi(requestBody: string) {
+        async callApi(request: KiroRequest) {
+          const requestBody = wireJson(request);
           recordTaskBodyDelivery(requestBody);
           return { data: Buffer.concat(nextFrames()), status: 200, headers: {} } as AxiosResponse;
         },

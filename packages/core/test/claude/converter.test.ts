@@ -16,9 +16,9 @@ import type { Tool as ClaudeTool, MessagesRequest, Metadata } from '../../src/cl
 import { preprocessSystem } from '../../src/claude/types.js';
 import { getKiroClientProfile } from '../../src/kiro/client-profile.js';
 import { deriveConversationId } from '../../src/kiro/model/requests/conversation.js';
-import { serializeKiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { logger } from '../../src/shared/logger.js';
 import { generateLargeBuffer, generateMinimalPdfBytes } from '../helpers/fixtures.js';
+import { wireJson } from '../helpers/wire.js';
 
 const TOOL_NAME_MAX_LEN = 63;
 
@@ -274,9 +274,7 @@ describe('convertRequest - kiro-cli V3 (KAS) body shape', () => {
   // 空集合的省略发生在序列化出口,所以对 wire 断言。
 
   const wire = (req: MessagesRequest) =>
-    JSON.parse(
-      serializeKiroRequest(toKiroRequest(convertRequest(req, { identityOverride: false }))),
-    );
+    JSON.parse(wireJson(toKiroRequest(convertRequest(req, { identityOverride: false }))));
 
   it('origin from the KAS profile on current and history messages, no V2 envState / messageId', () => {
     const body = wire(

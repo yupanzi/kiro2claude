@@ -23,6 +23,7 @@ import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { logger } from '../../src/shared/logger.js';
 import { buildAssistantResponseFrame, framesWithMetering } from '../helpers/event-stream.js';
+import { STUB_KIRO_REQUEST } from '../helpers/wire.js';
 
 const MODEL = 'claude-opus-5-5';
 /** 与 stream-handler.ts 的 POST_DISCONNECT_DRAIN_IDLE_MS 对齐。 */
@@ -90,7 +91,17 @@ function stubReply(): { reply: never; close: () => void } {
 
 /** 固定住 handleStreamRequest 的 9 个位置参数,只留本文件真正会变的三个。 */
 function runStream(provider: KiroProvider, bus: HookBus, reply: never): Promise<unknown> {
-  return handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply, 0);
+  return handleStreamRequest(
+    provider,
+    STUB_KIRO_REQUEST,
+    MODEL,
+    10,
+    false,
+    new Map(),
+    bus,
+    reply,
+    0,
+  );
 }
 
 /** 抓 usage-finish hook 上的计费 meta。 */

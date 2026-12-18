@@ -17,7 +17,7 @@
  * kiro-cli 3.x 的对话有两条上游 API,同账号走哪条由上游下发的功能开关决定(`feature-config.ts`):
  *   - CreateResponse:`POST /v1/responses`,SSE 响应;
  *   - GenerateAssistantResponse(GAR):Smithy awsJson1_0,`POST /`,AWS Event Stream 响应。
- * converter 始终产出 GAR 形态的 body,走 CreateResponse 时在发送前转换;响应由
+ * converter 始终产出 GAR 形态的请求,走 CreateResponse 时在发送前转换;响应由
  * `createUpstreamDecoder` 按 content-type 解成同一种事件帧。
  *
  * ## 架构
@@ -27,6 +27,7 @@
  *      `RetryableRequest`；按操作固定的部分在 `operation-request.ts`。
  *   2. 补随请求变化的头(会话模式、profileArn)。
  *   3. 把 profileArn 与会话模式写进请求体,或整个换成 CreateResponse 的形态。
+ * 请求以对象传进来,每个 attempt 只序列化一次、不再解析回来(大请求的 JSON 来回是主要开销)。
  */
 
 import https from 'node:https';
@@ -39,7 +40,12 @@ import { toCreateResponseRequest } from './create-response/request.js';
 import { FeatureConfigService } from './feature-config.js';
 import type { KiroCredentials } from './model/credentials.js';
 import { credentialEffectiveApiRegion } from './model/credentials.js';
-import type { WireKiroRequest } from './model/requests/kiro.js';
+import {
+  type KiroRequest,
+  stripReasoningContent,
+  toWireKiroRequest,
+  type WireKiroRequest,
+} from './model/requests/kiro.js';
 import { operationRequest, RETRY_HEADERS } from './operation-request.js';
 import {
   applyRetryHeaders,
@@ -97,8 +103,8 @@ export class KiroProvider {
   // ========================================================================
 
   /** 发送非流式 API 请求（响应体是 arraybuffer）。 */
-  async callApi(requestBody: string): Promise<AxiosResponse> {
-    return this.executor.execute(await this.buildMainApiRequest(requestBody, false));
+  async callApi(request: KiroRequest): Promise<AxiosResponse> {
+    return this.executor.execute(await this.buildMainApiRequest(request, false));
   }
 
   /**
@@ -106,13 +112,13 @@ export class KiroProvider {
    * 主动取消 in-flight 请求，让 Kiro 停止生成、停止计费（见
    * `Config.abortUpstreamOnDisconnect`）。默认 undefined = 不可取消。
    */
-  async callApiStream(requestBody: string, signal?: AbortSignal): Promise<AxiosResponse> {
-    return this.executor.execute(await this.buildMainApiRequest(requestBody, true, signal));
+  async callApiStream(request: KiroRequest, signal?: AbortSignal): Promise<AxiosResponse> {
+    return this.executor.execute(await this.buildMainApiRequest(request, true, signal));
   }
 
-  /** 发送 MCP API 请求（WebSearch 等工具走这条路径）。 */
-  async callMcp(requestBody: string): Promise<AxiosResponse> {
-    return this.executor.execute(this.buildMcpRequest(requestBody));
+  /** 发送 MCP API 请求（WebSearch 等工具走这条路径）;`request` 是 JSON-RPC 请求对象。 */
+  async callMcp(request: object): Promise<AxiosResponse> {
+    return this.executor.execute(this.buildMcpRequest(request));
   }
 
   // ========================================================================
@@ -121,10 +127,10 @@ export class KiroProvider {
 
   /** 主对话的 RetryableRequest:按功能开关选 CreateResponse 或 GAR。 */
   private async buildMainApiRequest(
-    requestBody: string,
+    request: KiroRequest,
     isStream: boolean,
     signal?: AbortSignal,
-  ): Promise<RetryableRequest> {
+  ): Promise<RetryableRequest<WireKiroRequest>> {
     const { credentials } = await this.tokenManager.acquireContext();
     const routing = await this.features.resolve(credentials.profileArn);
     const profileMode = getKiroClientProfile().kas.body.agentMode;
@@ -133,7 +139,7 @@ export class KiroProvider {
     const drain = isStream ? drainStreamBody : drainBufferBody;
     const common = {
       label: isStream ? 'Stream' : 'Non-stream',
-      body: requestBody,
+      body: withMainMode(toWireKiroRequest(request), profileMode, mainMode),
       operation,
       buildHost: (c: KiroCredentials) => this.buildHost(c),
       axiosConfig: {
@@ -143,21 +149,17 @@ export class KiroProvider {
         // 故直接透传无需条件包裹。省 credit，见 Config.abortUpstreamOnDisconnect。
         signal,
       },
-    } satisfies Partial<RetryableRequest>;
-    const withMode = (body: string) =>
-      withMainMode(JSON.parse(body) as WireKiroRequest, profileMode, mainMode);
+      stripReasoning: stripReasoningContent,
+    } satisfies Partial<RetryableRequest<WireKiroRequest>>;
 
     if (routing.createResponse) {
       return {
         ...common,
         extraHeaders: (c): Record<string, string> =>
           c.profileArn ? { 'x-amzn-kiro-profile': c.profileArn } : {},
-        transformBody: (body, c) =>
+        encodeBody: (body, c) =>
           JSON.stringify(
-            toCreateResponseRequest(withMode(body), {
-              profileArn: c.profileArn,
-              modeIdentifier: mainMode,
-            }),
+            toCreateResponseRequest(body, { profileArn: c.profileArn, modeIdentifier: mainMode }),
           ),
         readErrorBody: async (r) => normalizeCreateResponseError(r.status, await drain(r)),
       };
@@ -165,10 +167,8 @@ export class KiroProvider {
     return {
       ...common,
       extraHeaders: () => ({ 'x-amzn-kiro-mode-identifier': mainMode }),
-      transformBody: (body, c) =>
-        JSON.stringify(
-          withProfileArn(withMode(body), c.profileArn, WIRE_MEMBERS.generateAssistantResponse),
-        ),
+      encodeBody: (body, c) =>
+        JSON.stringify(withProfileArn(body, c.profileArn, WIRE_MEMBERS.generateAssistantResponse)),
       readErrorBody: drain,
     };
   }
@@ -202,14 +202,14 @@ export class KiroProvider {
   }
 
   /** MCP API（invokeMcp）的 RetryableRequest */
-  private buildMcpRequest(requestBody: string): RetryableRequest {
+  private buildMcpRequest(request: object): RetryableRequest<object> {
     return {
       label: 'MCP',
-      body: requestBody,
+      body: request,
       operation: 'invokeMcp',
       buildHost: (c) => this.buildHost(c),
-      transformBody: (body, c) =>
-        JSON.stringify(withProfileArn(JSON.parse(body), c.profileArn, WIRE_MEMBERS.invokeMcp)),
+      encodeBody: (body, c) =>
+        JSON.stringify(withProfileArn(body, c.profileArn, WIRE_MEMBERS.invokeMcp)),
       // MCP 默认 JSON 响应；无 responseType 覆盖
       axiosConfig: {},
       readErrorBody: drainBufferBody,

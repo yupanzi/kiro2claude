@@ -19,7 +19,6 @@ import type { PostMessagesDeps } from '../../claude/handlers.js';
 import { wantsEncryptedReasoning } from '../../claude/reasoning-envelope.js';
 import { buildToolTextRegistry } from '../../claude/tool-call-text.js';
 import type { MessagesRequest } from '../../claude/types.js';
-import { serializeKiroRequest } from '../../kiro/model/requests/kiro.js';
 import { getLogger } from '../../shared/logger.js';
 import { getRequestContext } from '../../shared/request-context.js';
 import { countAllTokens } from '../../token.js';
@@ -138,14 +137,6 @@ export function createPostResponses(deps: PostMessagesDeps) {
     }
 
     const kiroRequest = toKiroRequest(conversionResult);
-    let requestBody: string;
-    try {
-      requestBody = serializeKiroRequest(kiroRequest);
-    } catch (e) {
-      log.error({ msg: 'responses serialization failed', error: String(e) });
-      reply.status(500).send(createOpenAiError(`Serialization failed: ${e}`, 'api_error'));
-      return;
-    }
 
     const inputTokens = await countAllTokens(
       payload.model,
@@ -165,7 +156,7 @@ export function createPostResponses(deps: PostMessagesDeps) {
     if (stream) {
       result = await handleResponsesStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,
@@ -180,7 +171,7 @@ export function createPostResponses(deps: PostMessagesDeps) {
     } else {
       result = await handleResponsesNonStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,

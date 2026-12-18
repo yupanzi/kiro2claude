@@ -29,6 +29,7 @@ import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { logger } from '../../src/shared/logger.js';
 import { buildAssistantResponseFrame, buildMeteringFrame } from '../helpers/event-stream.js';
+import { STUB_KIRO_REQUEST } from '../helpers/wire.js';
 
 const MODEL = 'claude-opus-4-6';
 
@@ -167,7 +168,7 @@ describe('stream handler under backpressure', () => {
       socket.writeReturns = false; // 每次 write 都报背压,但 socket 一直健康
       await handleStreamRequest(
         providerYielding(CONTENT_FRAMES),
-        '{}',
+        STUB_KIRO_REQUEST,
         MODEL,
         10,
         false,
@@ -200,7 +201,7 @@ describe('stream handler under backpressure', () => {
     socket.throwAfter = 1; // 第 1 次写成功(commit 冲刷),之后全抛
     await handleStreamRequest(
       providerYielding(CONTENT_FRAMES),
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,

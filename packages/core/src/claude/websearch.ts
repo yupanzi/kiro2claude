@@ -359,9 +359,7 @@ function generateSearchSummary(query: string, results: WebSearchResults | undefi
 // ============================================================================
 
 async function callMcpApi(provider: KiroProvider, request: McpRequest): Promise<McpResponse> {
-  const requestBody = JSON.stringify(request);
-
-  const response = await provider.callMcp(requestBody);
+  const response = await provider.callMcp(request);
   const body = typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
 
   const mcpResponse: McpResponse = JSON.parse(body);

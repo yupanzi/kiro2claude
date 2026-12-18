@@ -496,7 +496,7 @@ export interface ConversionResult {
  * 顶层 additionalModelRequestFields。集中在这里,加顶层字段时不用改三处。
  */
 export function toKiroRequest(result: ConversionResult): KiroRequest {
-  // undefined 由 serializeKiroRequest 的 JSON.stringify 自然省略,wire 上不会多出键。
+  // undefined 由发送时的 JSON.stringify 自然省略,wire 上不会多出键。
   return {
     conversationState: result.conversationState,
     agentMode: result.agentMode,
@@ -2116,7 +2116,7 @@ function stripLeakedToolCallsFromAssistantHistory(
  *
  * body 形态对齐 kiro-cli 交互式 `chat --v3`(KAS)抓包:`origin=KIRO_CLI`、`agentTaskType=vibe`、
  * `chatTriggerType=MANUAL`、顶层 `agentMode`、`sess_` 会话 id 与 `rootConversationId`
- * (见 resolveConversationIdentity);空集合由 `serializeKiroRequest` 省略。语义字段都从
+ * (见 resolveConversationIdentity);空集合由 `toWireKiroRequest` 省略。语义字段都从
  * `getKiroClientProfile().kas` 取,和 provider 使用同一个 profile 源。
  * 与 KAS 唯一有意的偏离:system 折进首条 user,不造「I will follow these instructions.」
  * 那一轮 assistant(见 foldSystemIntoFirstUserMessage)。

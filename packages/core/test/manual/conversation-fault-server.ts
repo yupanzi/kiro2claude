@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AxiosResponse } from 'axios';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createPostMessages } from '../../src/claude/handlers.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
 import { createPostResponses } from '../../src/openai/responses/handlers.js';
@@ -20,6 +21,7 @@ import {
   buildRedactedReasoningFrame,
   buildToolUseFrame,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 type Obj = Record<string, any>;
 type Run = {
@@ -285,7 +287,8 @@ async function handle(request: FastifyRequest<{ Params: { id: string } }>, reply
     return frames;
   };
   const scriptedProvider = {
-    async callApiStream(requestBody: string) {
+    async callApiStream(request: KiroRequest) {
+      const requestBody = wireJson(request);
       const frames = produce(requestBody);
       return {
         status: 200,
@@ -300,7 +303,8 @@ async function handle(request: FastifyRequest<{ Params: { id: string } }>, reply
         })(),
       } as AxiosResponse;
     },
-    async callApi(requestBody: string) {
+    async callApi(request: KiroRequest) {
+      const requestBody = wireJson(request);
       return {
         status: 200,
         headers: {},

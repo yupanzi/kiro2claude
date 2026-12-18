@@ -28,6 +28,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { AxiosResponse } from 'axios';
 import Fastify from 'fastify';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
 import { HookBus } from '../../src/plugin-host/index.js';
@@ -37,6 +38,7 @@ import {
   buildToolUseFrame,
   completedFrames,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 type Obj = Record<string, any>;
 
@@ -505,7 +507,8 @@ for (const scenario of SCENARIOS) {
 
       // 每条剧本回复都是「正常完成」(本探针没有截断场景),尾帧统一由 completedFrames 补。
       const provider = {
-        async callApiStream(requestBody: string) {
+        async callApiStream(request: KiroRequest) {
+          const requestBody = wireJson(request);
           if (injectFault) throw new ProviderError({ kind: 'transient', status: 503 }, 'injected');
           recordIntermediateDelivery(requestBody);
           const frames = completedFrames(...nextFrames);
@@ -514,7 +517,8 @@ for (const scenario of SCENARIOS) {
           })();
           return { data, status: 200, headers: {} } as AxiosResponse;
         },
-        async callApi(requestBody: string) {
+        async callApi(request: KiroRequest) {
+          const requestBody = wireJson(request);
           if (injectFault) throw new ProviderError({ kind: 'transient', status: 503 }, 'injected');
           recordIntermediateDelivery(requestBody);
           return {

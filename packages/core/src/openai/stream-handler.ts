@@ -9,6 +9,7 @@ import type { FastifyReply } from 'fastify';
 import type { MessageHandlerResult } from '../claude/empty-capture.js';
 import { resolveCacheReadTokens, resolvePluginUsageExtensions } from '../claude/stream.js';
 import type { ToolTextRegistry } from '../claude/tool-call-text.js';
+import type { KiroRequest } from '../kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { buildOpenAiUsage } from './response-nonstream.js';
@@ -18,7 +19,7 @@ import { createOpenAiError } from './types.js';
 
 export async function handleOpenAiStreamRequest(
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   extractThinking: boolean,
@@ -58,7 +59,7 @@ export async function handleOpenAiStreamRequest(
   return runOpenAiStream(
     protocol,
     provider,
-    requestBody,
+    kiroRequest,
     model,
     inputTokens,
     extractThinking,

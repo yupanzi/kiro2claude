@@ -21,7 +21,8 @@
  *    `reasoningContent` from the body (`stripReasoningContent`) and retries
  *    exactly once, as kiro-cli's KAS engine does. The client cannot know which
  *    signature upstream accepts; the 400 arrives before any stream, so this is
- *    always pre-commit. Bodies with no reasoningContent are not retried.
+ *    always pre-commit. Bodies with no reasoningContent are not retried; the
+ *    strip itself is the request's `stripReasoning` hook (only conversations have one).
  *
  * All other error paths are single-attempt:
  *
@@ -50,7 +51,9 @@
  * - `operation`     — everything fixed per upstream operation (`operation-request.ts`)
  * - `buildHost`     — region-dependent host
  * - `extraHeaders`  — headers that vary per request (session mode, profileArn)
- * - `transformBody` — request body shaping (profileArn, session mode, CreateResponse encoding)
+ * - `body` / `encodeBody` — the request as an object, serialized once per attempt
+ *                     (profileArn, CreateResponse encoding); never parsed back
+ * - `stripReasoning` — retry 2's body rewrite (conversations only)
  * - `axiosConfig`   — response type (json / arraybuffer / stream) and extras
  * - `readErrorBody` — how to drain the response body into a string for
  *                     classification (streams need chunk concatenation,
@@ -70,7 +73,6 @@ import { v4 as uuidv4 } from 'uuid';
 import { getLogger } from '../shared/logger.js';
 import type { UpstreamOperation } from './client-profile.js';
 import type { KiroCredentials } from './model/credentials.js';
-import { stripReasoningContent } from './model/requests/kiro.js';
 import { operationRequest, RETRY_HEADERS, type RetryHeaderOptions } from './operation-request.js';
 import {
   classifyErrorBody,
@@ -84,17 +86,19 @@ import type { SingleTokenManager } from './token-manager.js';
  * Per-request description. Three callers (main API, stream, MCP) each
  * build one of these and hand it to `RetryExecutor.execute()`.
  */
-export interface RetryableRequest {
+export interface RetryableRequest<Body = unknown> {
   /** Free-form label for logs, e.g. "Stream" / "Non-stream" / "MCP". */
   label: string;
-  /** Pre-transformed request body (same shape across all attempts). */
-  body: string;
+  /** The request as an object (same across attempts unless `stripReasoning` rewrites it). */
+  body: Body;
   /** Selects URL path, static headers, header order and retry headers (`operation-request.ts`). */
   operation: UpstreamOperation;
   /** Headers of this operation that depend on the request (session mode, profileArn). */
   extraHeaders?(credentials: KiroCredentials): Record<string, string>;
-  /** Transform the body just before sending (e.g. inject profileArn). */
-  transformBody(body: string, credentials: KiroCredentials): string;
+  /** Serialize the body for one attempt (profileArn comes from that attempt's credentials). */
+  encodeBody(body: Body, credentials: KiroCredentials): string;
+  /** Retry 2: the body without any reasoningContent, or undefined when it carries none. */
+  stripReasoning?(body: Body): Body | undefined;
   /** Extra axios config merged onto the base config (timeout, responseType, etc.). */
   axiosConfig: Partial<AxiosRequestConfig>;
   /** Drain the response body into a string for error classification. */
@@ -173,7 +177,7 @@ export class RetryExecutor {
    * one more try. Transient upstream failures (408/429/5xx) are forwarded
    * verbatim so the downstream client can apply its own HTTP-standard backoff.
    */
-  async execute(req: RetryableRequest): Promise<AxiosResponse> {
+  async execute<Body>(req: RetryableRequest<Body>): Promise<AxiosResponse> {
     const log = getLogger();
     let forceRefreshed = false;
     let strippedReasoning = false;
@@ -188,9 +192,9 @@ export class RetryExecutor {
       const { url, headers, transport } = operationRequest(req.operation, host, ctx.token);
       Object.assign(headers, req.extraHeaders?.(ctx.credentials));
       applyRetryHeaders(headers, invocationId, ++attempt, RETRY_HEADERS[req.operation]);
-      const body = req.transformBody(req.body, ctx.credentials);
+      const body = req.encodeBody(req.body, ctx.credentials);
 
-      log.debug({ msg: 'calling Kiro API', url, type: req.label });
+      log.debug({ msg: 'calling Kiro API', url, type: req.label, request_body_size: body.length });
       const attemptStart = Date.now();
 
       let response: AxiosResponse;
@@ -238,7 +242,7 @@ export class RetryExecutor {
         // 签名恢复(头注释「retry 2」):剥掉全部 reasoningContent 重发一次,同一 invocation
         // 的下一个 attempt。网关自己触发的重试记 info,不记 error(日志红线)。
         if (classified.kind === 'thinking_signature_invalid' && !strippedReasoning) {
-          const stripped = stripReasoningContent(req.body);
+          const stripped = req.stripReasoning?.(req.body);
           if (stripped !== undefined) {
             strippedReasoning = true;
             log.info({

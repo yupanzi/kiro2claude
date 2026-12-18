@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { stripReasoningContent } from '../../src/kiro/model/requests/kiro.js';
+import { stripReasoningContent, type WireKiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { classifyErrorBody, ProviderError } from '../../src/kiro/provider-error.js';
 
 const CORRUPTED =
@@ -41,8 +41,10 @@ describe('classifyErrorBody: THINKING_SIGNATURE_INVALID', () => {
 });
 
 describe('stripReasoningContent', () => {
-  it('removes every history reasoningContent and reports via a new body', () => {
-    const body = JSON.stringify({
+  const wire = (value: unknown) => value as WireKiroRequest;
+
+  it('removes every history reasoningContent into a new request, leaving the input untouched', () => {
+    const body = wire({
       conversationState: {
         history: [
           { userInputMessage: { content: 'q' } },
@@ -60,28 +62,27 @@ describe('stripReasoningContent', () => {
         currentMessage: { userInputMessage: { content: 'next' } },
       },
     });
+    const before = JSON.stringify(body);
     const stripped = stripReasoningContent(body);
     expect(stripped).toBeDefined();
-    expect(stripped).not.toContain('reasoningContent');
-    const parsed = JSON.parse(stripped as string);
-    expect(parsed.conversationState.history[1]).toEqual({
+    expect(JSON.stringify(stripped)).not.toContain('reasoningContent');
+    expect(stripped?.conversationState.history?.[1]).toEqual({
       assistantResponseMessage: { content: 'a' },
     });
-    expect(parsed.conversationState.history[3]).toEqual({
+    expect(stripped?.conversationState.history?.[3]).toEqual({
       assistantResponseMessage: { content: 'b' },
     });
-    expect(parsed.conversationState.currentMessage.userInputMessage.content).toBe('next');
+    expect(stripped?.conversationState.currentMessage.userInputMessage.content).toBe('next');
+    // 空流重试会拿同一个请求重发,原请求不能被改掉
+    expect(JSON.stringify(body)).toBe(before);
   });
 
-  it('returns undefined when there is nothing to strip (or the body is not JSON)', () => {
+  it('returns undefined when there is nothing to strip', () => {
     expect(
       stripReasoningContent(
-        JSON.stringify({
-          conversationState: { history: [{ assistantResponseMessage: { content: 'a' } }] },
-        }),
+        wire({ conversationState: { history: [{ assistantResponseMessage: { content: 'a' } }] } }),
       ),
     ).toBeUndefined();
-    expect(stripReasoningContent(JSON.stringify({ conversationState: {} }))).toBeUndefined();
-    expect(stripReasoningContent('not json')).toBeUndefined();
+    expect(stripReasoningContent(wire({ conversationState: {} }))).toBeUndefined();
   });
 });

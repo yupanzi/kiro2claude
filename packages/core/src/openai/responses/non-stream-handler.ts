@@ -7,6 +7,7 @@
 import type { FastifyReply } from 'fastify';
 import type { MessageHandlerResult } from '../../claude/empty-capture.js';
 import type { ToolTextRegistry } from '../../claude/tool-call-text.js';
+import type { KiroRequest } from '../../kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../kiro/provider.js';
 import type { HookBus } from '../../plugin-host/index.js';
 import { runOpenAiNonStream } from '../non-stream-transport.js';
@@ -15,7 +16,7 @@ import { buildResponsesObject } from './response-nonstream.js';
 
 export async function handleResponsesNonStreamRequest(
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   thinkingEnabled: boolean,
@@ -31,7 +32,7 @@ export async function handleResponsesNonStreamRequest(
 ): Promise<MessageHandlerResult> {
   return runOpenAiNonStream(
     provider,
-    requestBody,
+    kiroRequest,
     model,
     inputTokens,
     thinkingEnabled,

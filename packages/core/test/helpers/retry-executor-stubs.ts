@@ -37,16 +37,16 @@ export function makeStubAxios(responses: Partial<AxiosResponse> | Partial<AxiosR
   return { client: { post } as unknown as AxiosInstance, post };
 }
 
-export function makeRequest(body = 'request-body'): RetryableRequest {
+export function makeRequest(body = 'request-body'): RetryableRequest<string> {
   return {
     label: 'Test',
     body,
     operation: 'generateAssistantResponse',
     buildHost: () => 'upstream.invalid',
-    transformBody: (b: string) => b,
+    encodeBody: (b) => b,
     axiosConfig: {},
     readErrorBody: async (r: AxiosResponse) => String(r.data),
   };
 }
 
-export const baseRequest: RetryableRequest = makeRequest();
+export const baseRequest = makeRequest();

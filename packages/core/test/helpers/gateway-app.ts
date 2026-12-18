@@ -5,11 +5,13 @@
 
 import type { AxiosResponse } from 'axios';
 import Fastify, { type FastifyInstance } from 'fastify';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerClaudeRoutes } from '../../src/routes/claude.js';
 import { registerOpenAiRoutes } from '../../src/routes/openai.js';
 import { requestContextStorage } from '../../src/shared/request-context.js';
+import { wireJson } from './wire.js';
 
 const API_KEY = 'test-key';
 
@@ -25,8 +27,8 @@ export async function buildGatewayApp(
   upstream: Buffer[],
   { headers = {}, extractThinking = false, bodies }: GatewayAppOptions = {},
 ): Promise<FastifyInstance> {
-  const respond = (body: string, data: unknown) => {
-    bodies?.push(JSON.parse(body));
+  const respond = (request: KiroRequest, data: unknown) => {
+    bodies?.push(JSON.parse(wireJson(request)));
     return { data, status: 200, statusText: 'OK', headers, config: {} } as unknown as AxiosResponse;
   };
   async function* chunks() {
@@ -35,8 +37,8 @@ export async function buildGatewayApp(
   const deps = {
     apiKey: API_KEY,
     kiroProvider: {
-      callApi: async (body: string) => respond(body, Buffer.concat(upstream)),
-      callApiStream: async (body: string) => respond(body, chunks()),
+      callApi: async (request: KiroRequest) => respond(request, Buffer.concat(upstream)),
+      callApiStream: async (request: KiroRequest) => respond(request, chunks()),
     } as unknown as KiroProvider,
     extractThinking,
     identityOverride: false,

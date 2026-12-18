@@ -1,8 +1,8 @@
 /**
  * Kiro `ConversationState` 请求 → CreateResponse(`POST /v1/responses`)请求体。
  *
- * converter 始终产出 GAR 形态的 body(`serializeKiroRequest`),走哪条 API 由 provider 在发送时按
- * 功能开关决定,所以这里从序列化后的 GAR body 转过来。逐字段对照 KAS 0.66.168 的同名转换:
+ * converter 始终产出 GAR 形态的请求(`toWireKiroRequest`),走哪条 API 由 provider 在发送时按
+ * 功能开关决定,所以这里从 GAR 的 wire 结构转过来。逐字段对照 KAS 0.66.168 的同名转换:
  *   - user:先各条工具结果 `function_call_output`(文本块用换行连接,不带 status),再 user 消息;
  *     有图片时 content 是 `[input_text, input_image…]`,否则是字符串,空文本不发;
  *   - assistant:`reasoning`(推理原样装进 `encrypted_content`)→ 文本 → `function_call`;

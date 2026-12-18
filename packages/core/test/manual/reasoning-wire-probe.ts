@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { getKiroClientProfile } from '../../src/kiro/client-profile.js';
 import type { Event } from '../../src/kiro/model/events/base.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
-import { createRealUpstream, readUpstreamEvents } from './_real-provider.js';
+import { createRealUpstream, readUpstreamEvents, wireBodyRequest } from './_real-provider.js';
 
 type Obj = Record<string, unknown>;
 
@@ -36,14 +36,14 @@ const { provider } = createRealUpstream();
 
 const kasBody = getKiroClientProfile().kas.body;
 
-/** KAS 形态的 user 消息:没有工具结果时不带 context(同 `serializeKiroRequest`)。 */
+/** KAS 形态的 user 消息:没有工具结果时不带 context(同 `toWireKiroRequest`)。 */
 function userMessage(content: string, modelId: string, extra: Obj = {}): Obj {
   return { content, modelId, origin: kasBody.origin, ...extra };
 }
 
-function body(current: Obj, history: Obj[] = [], top: Obj = {}): string {
+function body(current: Obj, history: Obj[] = [], top: Obj = {}): Obj {
   const conversationId = `sess_${randomUUID()}`;
-  return JSON.stringify({
+  return {
     conversationState: {
       conversationId,
       rootConversationId: conversationId,
@@ -55,7 +55,7 @@ function body(current: Obj, history: Obj[] = [], top: Obj = {}): string {
     },
     agentMode: kasBody.agentMode,
     ...top,
-  });
+  };
 }
 
 interface Summary {
@@ -118,11 +118,11 @@ function summarize(events: Event[], s: Summary): void {
 }
 
 /** 走网关自己的 provider(KAS target、重试头、profileArn 注入全同 runtime)。 */
-async function viaProvider(requestBody: string): Promise<Summary> {
+async function viaProvider(requestBody: Obj): Promise<Summary> {
   const t0 = Date.now();
   const s = emptySummary();
   try {
-    const res = await provider.callApiStream(requestBody);
+    const res = await provider.callApiStream(wireBodyRequest(requestBody));
     s.status = res.status;
     summarize(await readUpstreamEvents(res), s);
   } catch (error) {
@@ -153,7 +153,7 @@ function want(name: string): boolean {
 
 async function main(): Promise<void> {
   const results: Record<string, Summary> = {};
-  const run = async (name: string, rb: string): Promise<Summary | undefined> => {
+  const run = async (name: string, rb: Obj): Promise<Summary | undefined> => {
     if (!want(name)) return undefined;
     const s = await viaProvider(rb);
     results[name] = s;

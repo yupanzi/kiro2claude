@@ -7,9 +7,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxiosResponse } from 'axios';
 import { type Event, eventFromFrame } from '../../src/kiro/model/events/base.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { MAX_MESSAGE_SIZE, parseFrame } from '../../src/kiro/parser/frame.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { buildExceptionFrame } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 import { createRealUpstream } from './_real-provider.js';
 
 type Obj = Record<string, any>;
@@ -113,10 +115,10 @@ export function createLiveProvider(
     ordinal >= plan.find((f) => f.kind === kind)!.after &&
     !state.injected.includes(kind);
 
-  async function callApiStream(requestBody: string, signal?: AbortSignal): Promise<AxiosResponse> {
+  async function callApiStream(request: KiroRequest, signal?: AbortSignal): Promise<AxiosResponse> {
     signal?.throwIfAborted();
     const attempt: Obj = {
-      request: JSON.parse(requestBody),
+      request: JSON.parse(wireJson(request)),
       mainRequestOrdinal: ordinal,
       originalFrameBase64: [],
       forwardedFrameBase64: [],
@@ -169,7 +171,7 @@ export function createLiveProvider(
     try {
       const provider = options.provider ?? getRealProvider();
       attempt.dispatched = true;
-      response = await provider.callApiStream(requestBody, combinedSignal);
+      response = await provider.callApiStream(request, combinedSignal);
       attempt.upstreamStatus = response.status;
     } catch (error) {
       attempt.error = safeError(error);
@@ -314,8 +316,8 @@ export function createLiveProvider(
 
   return {
     callApiStream,
-    async callApi(requestBody: string) {
-      const response = await callApiStream(requestBody);
+    async callApi(request: KiroRequest) {
+      const response = await callApiStream(request);
       const chunks: Buffer[] = [];
       for await (const chunk of response.data as AsyncIterable<Buffer>) chunks.push(chunk);
       return { ...response, data: Buffer.concat(chunks) };

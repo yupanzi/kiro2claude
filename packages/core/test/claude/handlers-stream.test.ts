@@ -27,11 +27,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRYABLE_UPSTREAM_ERROR_MESSAGE } from '../../src/claude/stream.js';
 import { handleStreamRequest } from '../../src/claude/stream-handler.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerClaudeRoutes } from '../../src/routes/claude.js';
 import { buildAssistantResponseFrame, framesWithMetering } from '../helpers/event-stream.js';
+import { STUB_KIRO_REQUEST } from '../helpers/wire.js';
 
 const API_KEY = 'sk-test-handlers-stream';
 const MODEL = 'claude-opus-5-5';
@@ -64,9 +66,9 @@ function makeStreamResponse(body: AsyncIterable<Buffer> = emptyStream()): AxiosR
 }
 
 interface StubProviderBehavior {
-  callApi?: (body: string) => Promise<AxiosResponse>;
-  callApiStream?: (body: string, signal?: AbortSignal) => Promise<AxiosResponse>;
-  callMcp?: (body: string) => Promise<AxiosResponse>;
+  callApi?: (request: KiroRequest) => Promise<AxiosResponse>;
+  callApiStream?: (request: KiroRequest, signal?: AbortSignal) => Promise<AxiosResponse>;
+  callMcp?: (request: object) => Promise<AxiosResponse>;
 }
 
 function makeStubProvider(behavior: StubProviderBehavior = {}): KiroProvider {
@@ -359,7 +361,16 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     const { reply, writes, disconnect } = makeReplyStub();
     const { bus, state } = makeCountingHookBus();
 
-    const done = handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply);
+    const done = handleStreamRequest(
+      provider,
+      STUB_KIRO_REQUEST,
+      MODEL,
+      10,
+      false,
+      new Map(),
+      bus,
+      reply,
+    );
 
     await reachedGatePromise;
     disconnect(); // client gone → aborted = true
@@ -407,7 +418,7 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     // 末位参数 abortUpstreamOnDisconnect = true
     const done = handleStreamRequest(
       provider,
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,
@@ -459,7 +470,16 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     const { reply, disconnect } = makeReplyStub();
     const { bus, state } = makeCountingHookBus();
 
-    const done = handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply); // 默认 false
+    const done = handleStreamRequest(
+      provider,
+      STUB_KIRO_REQUEST,
+      MODEL,
+      10,
+      false,
+      new Map(),
+      bus,
+      reply,
+    ); // 默认 false
 
     await gate.reached;
     disconnect();
@@ -480,7 +500,7 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     const { reply, writes } = makeReplyStub();
     const { bus, state } = makeCountingHookBus();
 
-    await handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply);
+    await handleStreamRequest(provider, STUB_KIRO_REQUEST, MODEL, 10, false, new Map(), bus, reply);
 
     expect(state.runs).toBe(1);
     expect(state.credits).toBe(0.0048);
@@ -519,7 +539,16 @@ describe('handlers stream: deferred commit', () => {
         hookRuns += 1;
       });
 
-      const done = handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply);
+      const done = handleStreamRequest(
+        provider,
+        STUB_KIRO_REQUEST,
+        MODEL,
+        10,
+        false,
+        new Map(),
+        bus,
+        reply,
+      );
       await reachedPromise;
       await vi.advanceTimersByTimeAsync(15_000); // fire the commit timeout
       release(); // stream ends, still empty
@@ -562,7 +591,16 @@ describe('handlers stream: deferred commit', () => {
       hookRuns += 1;
     });
 
-    const done = handleStreamRequest(provider, '{}', MODEL, 10, false, new Map(), bus, reply);
+    const done = handleStreamRequest(
+      provider,
+      STUB_KIRO_REQUEST,
+      MODEL,
+      10,
+      false,
+      new Map(),
+      bus,
+      reply,
+    );
     await reachedPromise;
     disconnect(); // client gone before any content
     release();

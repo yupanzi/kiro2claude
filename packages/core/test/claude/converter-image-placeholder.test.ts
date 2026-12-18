@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { convertRequest } from '../../src/claude/converter.js';
 import type { MessagesRequest } from '../../src/claude/types.js';
-import { serializeKiroRequest } from '../../src/kiro/model/requests/kiro.js';
+import { wireJson } from '../helpers/wire.js';
 
 const PNG = ['QUJDRA==', 'WllYWA==', 'Q0NDQw==', 'RERERA=='];
 
@@ -22,7 +22,7 @@ function wire(messages: unknown[]) {
     { model: 'claude-opus-5', max_tokens: 64, messages } as unknown as MessagesRequest,
     { identityOverride: false },
   );
-  return JSON.parse(serializeKiroRequest({ conversationState })).conversationState;
+  return JSON.parse(wireJson({ conversationState })).conversationState;
 }
 
 type UserWire = {

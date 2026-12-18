@@ -63,7 +63,7 @@ export function createUserInputMessage(content: string, modelId: string): UserIn
 }
 
 /**
- * 用户输入消息上下文。空集合由 `serializeKiroRequest` 从 wire 上省略(同 KAS:没有工具结果的
+ * 用户输入消息上下文。空集合由 `toWireKiroRequest` 从 wire 上省略(同 KAS:没有工具结果的
  * 历史消息整个不带 context)。KAS 不发 `envState`。
  */
 export interface UserInputMessageContext {

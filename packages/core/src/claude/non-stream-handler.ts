@@ -13,6 +13,7 @@
 import type { AxiosResponse } from 'axios';
 import type { FastifyReply } from 'fastify';
 import { v4 as uuidv4 } from 'uuid';
+import type { KiroRequest } from '../kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
@@ -44,7 +45,7 @@ import { createErrorResponse } from './types.js';
  */
 export async function handleNonStreamRequest(
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   thinkingEnabled: boolean,
@@ -68,11 +69,11 @@ export async function handleNonStreamRequest(
   });
 
   // 每个 attempt 独立解码 + 归约;空响应(silent failure)且仍有重试额度时重发
-  // 同一 requestBody。所有累加状态都在循环内声明,天然每次重置。
+  // 同一请求。所有累加状态都在循环内声明,天然每次重置。
   for (let attempt = 1; ; attempt++) {
     let response: AxiosResponse;
     try {
-      response = await provider.callApi(requestBody);
+      response = await provider.callApi(kiroRequest);
     } catch (e) {
       // A THROW is a real upstream failure classified by retry-executor —
       // forward it verbatim (zero-retry-forwarding contract). Only empty 200

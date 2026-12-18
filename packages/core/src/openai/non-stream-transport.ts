@@ -25,6 +25,7 @@ import {
   upstreamErrorWire,
 } from '../claude/stream.js';
 import type { ToolTextRegistry } from '../claude/tool-call-text.js';
+import type { KiroRequest } from '../kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
@@ -44,7 +45,7 @@ function contentForEstimate(reduced: ReducedAttempt): Record<string, unknown>[] 
 
 export async function runOpenAiNonStream(
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   thinkingEnabled: boolean,
@@ -76,7 +77,7 @@ export async function runOpenAiNonStream(
   for (let attempt = 1; ; attempt++) {
     let response: AxiosResponse;
     try {
-      response = await provider.callApi(requestBody);
+      response = await provider.callApi(kiroRequest);
     } catch (e) {
       log.error({ msg: 'Kiro API non-stream call failed (openai)', attempt, error: String(e) });
       mapProviderErrorOpenAi(e, reply);

@@ -6,10 +6,8 @@ import {
   createUserMessage,
   type Message,
 } from '../../../../src/kiro/model/requests/conversation.js';
-import {
-  type KiroRequest,
-  serializeKiroRequest,
-} from '../../../../src/kiro/model/requests/kiro.js';
+import type { KiroRequest } from '../../../../src/kiro/model/requests/kiro.js';
+import { wireJson } from '../../../helpers/wire.js';
 
 describe('KiroRequest', () => {
   it('test_kiro_request_deserialize', () => {
@@ -38,7 +36,7 @@ describe('KiroRequest', () => {
   // — no discriminator field. We represent it as a TS discriminated union
   // keyed by `kind`, and a naive `JSON.stringify` would emit
   // `{"kind":"user", ...}`, polluting the wire protocol.
-  // `serializeKiroRequest` must strip the `kind` field so the output
+  // `toWireKiroRequest` must strip the `kind` field so the output
   // exactly matches the untagged wire format.
   it('test_kiro_request_serialize_strips_message_discriminator', () => {
     const state = createConversationState('conv-123');
@@ -58,7 +56,7 @@ describe('KiroRequest', () => {
     state.history = history;
 
     const req: KiroRequest = { conversationState: state };
-    const json = serializeKiroRequest(req);
+    const json = wireJson(req);
     const parsed = JSON.parse(json) as {
       conversationState: {
         history: Array<Record<string, unknown>>;
@@ -86,7 +84,7 @@ describe('KiroRequest', () => {
   // backend has been observed to reject requests that carry both an empty
   // `"history": []` and a populated `currentMessage`. The TS interface has
   // `history: Message[]` as non-optional, so without a custom replacer,
-  // `JSON.stringify` would always emit `"history": []`. `serializeKiroRequest`
+  // `JSON.stringify` would always emit `"history": []`. `toWireKiroRequest`
   // strips empty history arrays to keep the wire format strict.
   it('test_kiro_request_serialize_omits_empty_history', () => {
     const state = createConversationState('conv-empty');
@@ -96,7 +94,7 @@ describe('KiroRequest', () => {
     // history starts as [] from createConversationState.
 
     const req: KiroRequest = { conversationState: state };
-    const json = serializeKiroRequest(req);
+    const json = wireJson(req);
     const parsed = JSON.parse(json) as {
       conversationState: Record<string, unknown>;
     };
@@ -120,7 +118,7 @@ describe('KiroRequest', () => {
     ];
 
     const req: KiroRequest = { conversationState: state };
-    const json = serializeKiroRequest(req);
+    const json = wireJson(req);
     const parsed = JSON.parse(json) as {
       conversationState: { history?: Array<Record<string, unknown>> };
     };
@@ -157,7 +155,7 @@ describe('KiroRequest', () => {
       },
     ];
 
-    const parsed = JSON.parse(serializeKiroRequest({ conversationState: state }));
+    const parsed = JSON.parse(wireJson({ conversationState: state }));
 
     // 结构节点照常剥
     expect(parsed.conversationState.history[0]).not.toHaveProperty('kind');

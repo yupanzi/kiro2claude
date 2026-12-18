@@ -31,7 +31,6 @@ import { type SseEvent, StreamContext } from '../../src/claude/stream.js';
 import { buildToolTextRegistry } from '../../src/claude/tool-call-text.js';
 import { type MessagesRequest, normalizeThinking, type Tool } from '../../src/claude/types.js';
 import { eventFromFrame } from '../../src/kiro/model/events/base.js';
-import { serializeKiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { parseFrame } from '../../src/kiro/parser/frame.js';
 import { DEFAULT_GPT_CONTEXT_WINDOW } from '../../src/model/schemas/config-schema.js';
 import { HookBus } from '../../src/plugin-host/index.js';
@@ -41,6 +40,7 @@ import {
   buildRedactedReasoningFrame,
 } from '../helpers/event-stream.js';
 import { collectThinkingDeltas } from '../helpers/sse-blocks.js';
+import { wireJson } from '../helpers/wire.js';
 
 // ============================================================================
 // helpers
@@ -526,9 +526,9 @@ describe('convertRequest: 顶层 additionalModelRequestFields(effort 唯一生�
     expect(at({ thinking: { type: 'disabled' } })).toEqual({ reasoning: { effort: 'low' } });
   });
 
-  it('toKiroRequest + serializeKiroRequest:字段落在 wire 顶层,与 conversationState 平级', () => {
+  it('toKiroRequest + toWireKiroRequest:字段落在 wire 顶层,与 conversationState 平级', () => {
     const req = baseMessagesRequest({ model: 'claude-opus-5', ...adaptive('low') });
-    const wire = JSON.parse(serializeKiroRequest(toKiroRequest(convertRequest(req))));
+    const wire = JSON.parse(wireJson(toKiroRequest(convertRequest(req))));
     expect(Object.keys(wire).sort()).toEqual([
       'additionalModelRequestFields',
       'agentMode',
@@ -540,9 +540,7 @@ describe('convertRequest: 顶层 additionalModelRequestFields(effort 唯一生�
     });
     // 非原生模型:顶层不多出一个 undefined 的 additionalModelRequestFields 键
     const plain = JSON.parse(
-      serializeKiroRequest(
-        toKiroRequest(convertRequest(baseMessagesRequest({ model: 'claude-opus-4-6' }))),
-      ),
+      wireJson(toKiroRequest(convertRequest(baseMessagesRequest({ model: 'claude-opus-4-6' })))),
     );
     expect(Object.keys(plain)).toEqual(['conversationState', 'agentMode']);
   });

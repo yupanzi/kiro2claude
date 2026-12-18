@@ -11,6 +11,8 @@ import type { AddressInfo } from 'node:net';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { featureConfigKey } from '../../src/kiro/feature-config.js';
+import { createUserInputMessage } from '../../src/kiro/model/requests/conversation.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { KiroProvider } from '../../src/kiro/provider.js';
 import type { SingleTokenManager } from '../../src/kiro/token-manager.js';
 
@@ -67,20 +69,23 @@ function makeProvider(
   return { provider, sent, featureCalls, tokenManager };
 }
 
-const conversation = (agentMode = 'vibe') =>
-  JSON.stringify({
-    conversationState: {
-      conversationId: 'sess_1',
-      rootConversationId: 'sess_1',
-      agentContinuationId: 'turn-1',
-      agentTaskType: 'vibe',
-      chatTriggerType: 'MANUAL',
-      currentMessage: {
-        userInputMessage: { content: 'hi', modelId: 'claude-opus-5.5', origin: 'KIRO_CLI' },
-      },
-    },
-    agentMode,
-  });
+const user = (content: string) => ({
+  ...createUserInputMessage(content, 'claude-opus-5.5'),
+  origin: 'KIRO_CLI',
+});
+
+const conversation = (agentMode = 'vibe'): KiroRequest => ({
+  conversationState: {
+    conversationId: 'sess_1',
+    rootConversationId: 'sess_1',
+    agentContinuationId: 'turn-1',
+    agentTaskType: 'vibe',
+    chatTriggerType: 'MANUAL',
+    currentMessage: { userInputMessage: user('hi') },
+    history: [],
+  },
+  agentMode,
+});
 
 describe('upstream wire follows kiro-cli V3 (KAS)', () => {
   it('GenerateAssistantResponse: root path, KAS target / UA / headers, profileArn in body', async () => {
@@ -182,10 +187,11 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
   });
 
   it('CreateResponse errors reach the shared classifiers: bad signature is stripped and retried', async () => {
-    const body = JSON.parse(conversation());
+    const body = conversation();
     body.conversationState.history = [
-      { userInputMessage: { content: 'q', modelId: 'claude-opus-5.5', origin: 'KIRO_CLI' } },
+      { kind: 'user', userInputMessage: user('q') },
       {
+        kind: 'assistant',
         assistantResponseMessage: {
           content: 'a',
           reasoningContent: { reasoningText: { text: 't', signature: 'bad' } },
@@ -204,7 +210,7 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
         }),
       },
     ]);
-    await provider.callApi(JSON.stringify(body));
+    await provider.callApi(body);
     const types = sent.map((s) => (s.body.input as { type?: string }[]).map((i) => i.type));
     expect(types).toEqual([
       [undefined, 'reasoning', undefined, undefined],
@@ -233,7 +239,7 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
 
   it('InvokeMCP: root path, no attribution / attempt header, profileArn in body, no flag lookup', async () => {
     const { provider, sent, featureCalls } = makeProvider();
-    await provider.callMcp(JSON.stringify({ id: 'x', jsonrpc: '2.0', method: 'tools/call' }));
+    await provider.callMcp({ id: 'x', jsonrpc: '2.0', method: 'tools/call' });
     const [req] = sent;
     expect(req.url).toBe(`${HOST}/`);
     expect(req.headers['x-amz-target']).toBe('KiroRuntimeService.InvokeMCP');

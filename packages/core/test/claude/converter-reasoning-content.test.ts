@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { convertRequest, toKiroRequest } from '../../src/claude/converter.js';
 import type { Message, MessagesRequest } from '../../src/claude/types.js';
-import { serializeKiroRequest } from '../../src/kiro/model/requests/kiro.js';
+import { wireJson } from '../helpers/wire.js';
 
 function req(messages: Message[], model = 'claude-opus-5'): MessagesRequest {
   return { model, max_tokens: 1024, messages } as MessagesRequest;
@@ -130,7 +130,7 @@ describe('history thinking → reasoningContent', () => {
       { type: 'thinking', thinking: 'r', signature: 's' },
       { type: 'text', text: 'a' },
     ]);
-    const wire = JSON.parse(serializeKiroRequest(toKiroRequest(result)));
+    const wire = JSON.parse(wireJson(toKiroRequest(result)));
     expect(wire.conversationState.history[1]).toEqual({
       assistantResponseMessage: {
         content: 'a',

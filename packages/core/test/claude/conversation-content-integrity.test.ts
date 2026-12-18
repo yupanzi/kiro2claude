@@ -8,6 +8,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { convertRequest, INTERRUPTED_TOOL_RESULT_TEXT } from '../../src/claude/converter.js';
 import type { MessagesRequest } from '../../src/claude/types.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { convertResponsesRequest } from '../../src/openai/responses/converter.js';
 import { HookBus } from '../../src/plugin-host/index.js';
@@ -22,6 +23,7 @@ import {
   buildToolUseFrame,
   withoutReasoningEnvelopes,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 const options = { identityOverride: false };
 const request = (messages: MessagesRequest['messages']): MessagesRequest => ({
@@ -186,13 +188,13 @@ describe.each([
   async function setup(attempts: Buffer[][]) {
     const upstreamRequests: string[] = [];
     let next = 0;
-    const take = (body: string) => {
-      upstreamRequests.push(body);
+    const take = (request: KiroRequest) => {
+      upstreamRequests.push(wireJson(request));
       return attempts[Math.min(next++, attempts.length - 1)]!;
     };
     const provider = {
-      callApiStream: vi.fn(async (body: string) => {
-        const frames = take(body);
+      callApiStream: vi.fn(async (request: KiroRequest) => {
+        const frames = take(request);
         return {
           data: (async function* () {
             yield* frames;
@@ -202,9 +204,9 @@ describe.each([
         } as AxiosResponse;
       }),
       callApi: vi.fn(
-        async (body: string) =>
+        async (request: KiroRequest) =>
           ({
-            data: Buffer.concat(take(body)),
+            data: Buffer.concat(take(request)),
             status: 200,
             headers: {},
           }) as AxiosResponse,

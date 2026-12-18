@@ -3,10 +3,10 @@ import type { AddressInfo } from 'node:net';
 import axios from 'axios';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getKiroClientProfile, type UpstreamOperation } from '../../src/kiro/client-profile.js';
-import { serializeKiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { operationRequest, RETRY_HEADERS } from '../../src/kiro/operation-request.js';
 import { applyRetryHeaders } from '../../src/kiro/retry-executor.js';
 import { orderHeaders, wireTransport } from '../../src/kiro/wire-order.js';
+import { wireJson } from '../helpers/wire.js';
 
 describe('header order and casing', () => {
   let server: http.Server;
@@ -89,7 +89,7 @@ describe('header order and casing', () => {
 
 describe('body member order', () => {
   it('follows the upstream schema on structural nodes and leaves opaque payloads untouched', () => {
-    const body = serializeKiroRequest({
+    const body = wireJson({
       profileArn: 'arn',
       additionalModelRequestFields: { output_config: { effort: 'high' } },
       agentMode: 'vibe',

@@ -37,6 +37,7 @@ import {
   encodeEventStreamFrame,
   framesWithMetering,
 } from '../helpers/event-stream.js';
+import { STUB_KIRO_REQUEST } from '../helpers/wire.js';
 
 const API_KEY = 'sk-test-empty-retry';
 const MODEL = 'claude-opus-5-5';
@@ -366,7 +367,7 @@ describe('empty-stream retry: streaming path (direct call, hook accounting)', ()
 
     const result = await handleStreamRequest(
       provider,
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,
@@ -417,7 +418,7 @@ describe('empty-stream retry: committed-then-empty is never retried', () => {
 
       const done = handleStreamRequest(
         provider,
-        '{}',
+        STUB_KIRO_REQUEST,
         MODEL,
         10,
         false,
@@ -685,7 +686,7 @@ describe('empty-stream retry: client disconnect aborts the retry loop', () => {
 
     const result = await handleStreamRequest(
       provider,
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,
@@ -714,7 +715,7 @@ describe('empty-stream retry: client disconnect aborts the retry loop', () => {
 
     const result = await handleNonStreamRequest(
       provider,
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,
@@ -793,7 +794,7 @@ describe('empty-stream retry: non-stream hook accounting', () => {
 
     const result = await handleNonStreamRequest(
       provider,
-      '{}',
+      STUB_KIRO_REQUEST,
       MODEL,
       10,
       false,

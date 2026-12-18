@@ -11,10 +11,8 @@ import {
   type Message,
   toKasSessionId,
 } from '../../../../src/kiro/model/requests/conversation.js';
-import {
-  type KiroRequest,
-  serializeKiroRequest,
-} from '../../../../src/kiro/model/requests/kiro.js';
+import type { KiroRequest } from '../../../../src/kiro/model/requests/kiro.js';
+import { wireJson } from '../../../helpers/wire.js';
 
 describe('ConversationState', () => {
   it('test_conversation_state_new', () => {
@@ -41,7 +39,7 @@ describe('ConversationState', () => {
   // The Kiro wire format for conversation history is an **untagged union**:
   // each message is serialized directly as its variant payload, with no
   // discriminator field. Our internal `Message` type is a discriminated
-  // union keyed by `kind`, so `serializeKiroRequest` must strip the `kind`
+  // union keyed by `kind`, so `toWireKiroRequest` must strip the `kind`
   // field before emitting JSON. Going through the real serializer here
   // (instead of hand-calling `serializeMessage`) is critical — otherwise
   // the test can silently pass while production code still leaks the tag.
@@ -57,7 +55,7 @@ describe('ConversationState', () => {
     const state = createConversationState('conv-123');
     state.history = history;
     const req: KiroRequest = { conversationState: state };
-    const json = serializeKiroRequest(req);
+    const json = wireJson(req);
 
     expect(json).toContain('userInputMessage');
     expect(json).toContain('assistantResponseMessage');
@@ -80,7 +78,7 @@ describe('ConversationState', () => {
     };
 
     const req: KiroRequest = { conversationState: state };
-    const json = serializeKiroRequest(req);
+    const json = wireJson(req);
 
     expect(json).toContain('"conversationId":"conv-123"');
     expect(json).toContain('"agentTaskType":"vibe"');

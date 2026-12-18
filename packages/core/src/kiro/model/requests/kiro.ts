@@ -40,7 +40,7 @@ export type WireMessage =
   | { userInputMessage: WireUserMessage }
   | { assistantResponseMessage: AssistantMessage };
 
-/** `serializeKiroRequest` 产出的 JSON 的形状;拿着序列化结果再加工(`provider.ts`)时用它。 */
+/** 上 wire 的请求形状(`toWireKiroRequest` 的产物),发送层在它上面补 profileArn / 会话模式。 */
 export interface WireKiroRequest extends Omit<KiroRequest, 'conversationState'> {
   conversationState: Omit<ConversationState, 'currentMessage' | 'history'> & {
     currentMessage: { userInputMessage: WireUserMessage };
@@ -49,35 +49,34 @@ export interface WireKiroRequest extends Omit<KiroRequest, 'conversationState'> 
 }
 
 /**
- * 剥掉序列化请求体里 history 的全部 `assistantResponseMessage.reasoningContent`;一个都没有时
- * 返回 undefined(重发无意义)。供 `RetryExecutor` 在上游 400 `THINKING_SIGNATURE_INVALID`
- * (签名与当前模型/上下文不匹配,典型是中途换模型)时重发一次,与 kiro-cli KAS 同策。在字符串上
- * 做,因为 executor 只持有 body 字符串。
+ * 去掉 history 里全部 `assistantResponseMessage.reasoningContent`;一个都没有时返回 undefined
+ * (重发无意义)。供 `RetryExecutor` 在上游 400 `THINKING_SIGNATURE_INVALID`(签名与当前模型/上下文
+ * 不匹配,典型是中途换模型)时重发一次,与 kiro-cli KAS 同策。不改动传入的请求。
  */
-export function stripReasoningContent(serialized: string): string | undefined {
-  let json: { conversationState?: { history?: unknown } };
-  try {
-    json = JSON.parse(serialized);
-  } catch {
+export function stripReasoningContent(req: WireKiroRequest): WireKiroRequest | undefined {
+  const history = req.conversationState.history;
+  if (
+    !history?.some(
+      (m) => 'assistantResponseMessage' in m && m.assistantResponseMessage.reasoningContent,
+    )
+  ) {
     return undefined;
   }
-  const history = json.conversationState?.history;
-  if (!Array.isArray(history)) return undefined;
-  let removed = 0;
-  for (const entry of history) {
-    const assistant = (entry as { assistantResponseMessage?: Record<string, unknown> })
-      ?.assistantResponseMessage;
-    if (assistant && 'reasoningContent' in assistant) {
-      // JSON.stringify 会丢掉 undefined 值,效果等同删除,且不触发 biome noDelete。
-      assistant.reasoningContent = undefined;
-      removed += 1;
-    }
-  }
-  return removed > 0 ? JSON.stringify(json) : undefined;
+  return {
+    ...req,
+    conversationState: {
+      ...req.conversationState,
+      history: history.map((m) => {
+        if (!('assistantResponseMessage' in m)) return m;
+        const { reasoningContent: _, ...rest } = m.assistantResponseMessage;
+        return { assistantResponseMessage: rest };
+      }),
+    },
+  };
 }
 
 /**
- * 序列化 KiroRequest 为 Kiro API 期望的 wire format。
+ * KiroRequest → Kiro API 期望的 wire 结构(`JSON.stringify` 后即上 wire 的 body)。
  *
  * ⚠️ 为什么不能直接 `JSON.stringify(req)`:
  *
@@ -104,27 +103,25 @@ export function stripReasoningContent(serialized: string): string | undefined {
  * 工具参数(`toolUses[].input`)、工具结果、工具 schema 是不透明载荷,里面的 `kind` / `images: []`
  * 是模型或工具的原话,改了就篡改了历史。
  */
-export function serializeKiroRequest(request: KiroRequest): string {
+export function toWireKiroRequest(request: KiroRequest): WireKiroRequest {
   const state = request.conversationState;
-  return JSON.stringify(
-    orderMembers(
-      {
-        ...request,
-        conversationState: orderMembers(
-          {
-            ...state,
-            currentMessage: { userInputMessage: wireUser(state.currentMessage.userInputMessage) },
-            history: nonEmpty(state.history.map(wireMessage)),
-          },
-          WIRE_MEMBERS.conversationState,
-        ),
-      },
-      WIRE_MEMBERS.generateAssistantResponse,
-    ),
+  return orderMembers(
+    {
+      ...request,
+      conversationState: orderMembers(
+        {
+          ...state,
+          currentMessage: { userInputMessage: wireUser(state.currentMessage.userInputMessage) },
+          history: nonEmpty(state.history.map(wireMessage)),
+        },
+        WIRE_MEMBERS.conversationState,
+      ),
+    },
+    WIRE_MEMBERS.generateAssistantResponse,
   );
 }
 
-/** 空集合换成 undefined,由 `JSON.stringify` 省略。 */
+/** 空集合换成 undefined,序列化时由 `JSON.stringify` 省略。 */
 function nonEmpty<T>(items: T[] | undefined): T[] | undefined {
   return items?.length ? items : undefined;
 }

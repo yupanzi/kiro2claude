@@ -26,6 +26,7 @@ import {
 } from '../claude/stream.js';
 import type { ToolTextRegistry } from '../claude/tool-call-text.js';
 import { eventFromFrame } from '../kiro/model/events/base.js';
+import type { KiroRequest } from '../kiro/model/requests/kiro.js';
 import { createUpstreamDecoder } from '../kiro/parser/upstream-decoder.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
@@ -64,7 +65,7 @@ function keepalive(): string {
 export async function runOpenAiStream<E extends StreamEncoder>(
   protocol: OpenAiStreamProtocol<E>,
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   extractThinking: boolean,
@@ -194,7 +195,7 @@ export async function runOpenAiStream<E extends StreamEncoder>(
 
     let response: AxiosResponse;
     try {
-      response = await provider.callApiStream(requestBody);
+      response = await provider.callApiStream(kiroRequest);
     } catch (e) {
       log.error({ msg: 'Kiro API stream call failed (openai)', attempt, error: String(e) });
       mapProviderErrorOpenAi(e, reply);

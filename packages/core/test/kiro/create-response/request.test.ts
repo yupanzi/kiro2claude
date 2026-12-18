@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { convertRequest, toKiroRequest } from '../../../src/claude/converter.js';
 import type { MessagesRequest } from '../../../src/claude/types.js';
 import { toCreateResponseRequest } from '../../../src/kiro/create-response/request.js';
-import { type KiroRequest, serializeKiroRequest } from '../../../src/kiro/model/requests/kiro.js';
+import type { KiroRequest } from '../../../src/kiro/model/requests/kiro.js';
+import { wireJson } from '../../helpers/wire.js';
 
 const OPTS = { profileArn: 'arn:x', modeIdentifier: 'default-v2' };
 const PNG = 'iVBORw0KGgo=';
@@ -17,7 +18,7 @@ function encode(req: Partial<MessagesRequest>) {
     messages: [{ role: 'user', content: 'hi' }],
     ...req,
   } as MessagesRequest);
-  const body = JSON.parse(serializeKiroRequest(toKiroRequest(converted))) as KiroRequest;
+  const body = JSON.parse(wireJson(toKiroRequest(converted))) as KiroRequest;
   return toCreateResponseRequest(body, OPTS);
 }
 

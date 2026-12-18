@@ -11,7 +11,6 @@
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { serializeKiroRequest } from '../kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { getLogger } from '../shared/logger.js';
@@ -151,20 +150,10 @@ export function createPostMessages(deps: PostMessagesDeps) {
     // Build Kiro request
     const kiroRequest = toKiroRequest(conversionResult);
 
-    let requestBody: string;
-    try {
-      requestBody = serializeKiroRequest(kiroRequest);
-    } catch (e) {
-      log.error({ msg: 'serialization failed', error: String(e) });
-      reply.status(500).send(createErrorResponse('internal_error', `Serialization failed: ${e}`));
-      return;
-    }
-
     log.debug({
       msg: 'request converted',
       history_length: conversionResult.conversationState.history.length,
       tool_name_mappings: conversionResult.toolNameMap.size,
-      request_body_size: requestBody.length,
     });
 
     // Estimate input tokens
@@ -183,7 +172,7 @@ export function createPostMessages(deps: PostMessagesDeps) {
     if (payload.stream) {
       result = await handleStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,
@@ -197,7 +186,7 @@ export function createPostMessages(deps: PostMessagesDeps) {
     } else {
       result = await handleNonStreamRequest(
         provider,
-        requestBody,
+        kiroRequest,
         payload.model,
         inputTokens,
         extractThinking,

@@ -9,11 +9,27 @@ import { fileURLToPath } from 'node:url';
 import type { AxiosResponse } from 'axios';
 import { loadCredentialsFromEnv } from '../../src/kiro/credentials-loader.js';
 import { type Event, eventFromFrame } from '../../src/kiro/model/events/base.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { createUpstreamDecoder } from '../../src/kiro/parser/upstream-decoder.js';
 import { KiroProvider } from '../../src/kiro/provider.js';
 import { SingleTokenManager } from '../../src/kiro/token-manager.js';
 import { loadConfigFromEnv } from '../../src/model/config.js';
 import { logger } from '../../src/shared/logger.js';
+
+/**
+ * A hand-written GAR wire body (`{conversationState:{history:[{userInputMessage}|…]}}`) as the
+ * `KiroRequest` the provider takes: history entries get their `kind` back, a missing history is
+ * empty. The provider serializes it like any gateway request (KAS key order, empty collections
+ * omitted), so `kind` never reaches the wire.
+ */
+export function wireBodyRequest(body: object): KiroRequest {
+  const wire = body as { conversationState: { history?: object[] } };
+  const history = (wire.conversationState.history ?? []).map((m) => ({
+    kind: 'userInputMessage' in m ? 'user' : 'assistant',
+    ...m,
+  }));
+  return { ...wire, conversationState: { ...wire.conversationState, history } } as KiroRequest;
+}
 
 export interface RealUpstream {
   provider: KiroProvider;

@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { getKiroClientProfile } from '../../src/kiro/client-profile.js';
 import { seededDoc } from './_harness.mjs';
-import { createRealUpstream, readUpstreamEvents } from './_real-provider.js';
+import { createRealUpstream, readUpstreamEvents, wireBodyRequest } from './_real-provider.js';
 
 type Obj = Record<string, unknown>;
 const { provider } = createRealUpstream();
@@ -31,7 +31,7 @@ interface Result {
 async function send(body: Obj): Promise<Result> {
   const s: Result = { status: 0, text: '' };
   try {
-    const res = await provider.callApiStream(JSON.stringify(body));
+    const res = await provider.callApiStream(wireBodyRequest(body));
     s.status = res.status;
     for (const ev of await readUpstreamEvents(res)) {
       if (ev.kind === 'AssistantResponse') s.text += ev.content;

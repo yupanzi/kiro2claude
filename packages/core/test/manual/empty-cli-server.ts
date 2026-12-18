@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AxiosResponse } from 'axios';
 import Fastify from 'fastify';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { HookBus } from '../../src/plugin-host/index.js';
 import { registerClaudeRoutes } from '../../src/routes/claude.js';
@@ -19,6 +20,7 @@ import {
   buildRedactedReasoningFrame,
   buildToolUseFrame,
 } from '../helpers/event-stream.js';
+import { wireJson } from '../helpers/wire.js';
 
 const scenarios = [
   'empty-recover',
@@ -131,7 +133,8 @@ for (const scenario of scenarios) {
           return { frames, waitMs };
         };
         const provider = {
-          async callApiStream(requestBody: string) {
+          async callApiStream(request: KiroRequest) {
+            const requestBody = wireJson(request);
             const { frames, waitMs } = next(requestBody);
             const data = (async function* () {
               if (waitMs) await delay(waitMs);
@@ -139,7 +142,8 @@ for (const scenario of scenarios) {
             })();
             return { data, status: 200, headers: {} } as AxiosResponse;
           },
-          async callApi(requestBody: string) {
+          async callApi(request: KiroRequest) {
+            const requestBody = wireJson(request);
             const { frames, waitMs } = next(requestBody);
             if (waitMs) await delay(waitMs);
             return { data: Buffer.concat(frames), status: 200, headers: {} } as AxiosResponse;

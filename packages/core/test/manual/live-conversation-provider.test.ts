@@ -5,6 +5,7 @@ import {
   buildReasoningContentFrame,
   buildRedactedReasoningFrame,
 } from '../helpers/event-stream.js';
+import { STUB_KIRO_REQUEST } from '../helpers/wire.js';
 import {
   createLiveProvider,
   type LiveProbeRun,
@@ -50,7 +51,7 @@ async function probe(frames: Buffer[], threshold: number, scenario = 'live-mixed
     provider: upstream,
     thinkingFaultMinBytes: threshold,
   });
-  const response = await provider.callApi('{}');
+  const response = await provider.callApi(STUB_KIRO_REQUEST);
   return { run, record, response, drained };
 }
 

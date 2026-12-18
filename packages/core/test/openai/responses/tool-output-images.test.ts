@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { convertRequest } from '../../../src/claude/converter.js';
 import type { ConversationState } from '../../../src/kiro/model/requests/conversation.js';
-import { serializeKiroRequest } from '../../../src/kiro/model/requests/kiro.js';
 import { REMOTE_IMAGE_PLACEHOLDER } from '../../../src/openai/converter.js';
 import { convertResponsesRequest } from '../../../src/openai/responses/converter.js';
 import type {
@@ -10,6 +9,7 @@ import type {
   ResponsesInputItem,
   ResponsesRequest,
 } from '../../../src/openai/responses/types.js';
+import { wireJson } from '../../helpers/wire.js';
 
 const imageData = readFileSync(
   new URL('../../fixtures/images/test-small.png', import.meta.url),
@@ -53,7 +53,7 @@ function toolRoundTrip(
   }
   const { payload } = convertResponsesRequest(request);
   const { conversationState } = convertRequest(payload, { identityOverride: false });
-  return JSON.parse(serializeKiroRequest({ conversationState })).conversationState;
+  return JSON.parse(wireJson({ conversationState })).conversationState;
 }
 
 function findImageResult(state: ConversationState) {

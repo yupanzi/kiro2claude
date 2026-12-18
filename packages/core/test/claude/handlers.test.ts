@@ -24,6 +24,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDENTITY_OVERRIDE_DIRECTIVE } from '../../src/claude/converter.js';
 import { RETRYABLE_UPSTREAM_ERROR_MESSAGE } from '../../src/claude/stream.js';
+import type { KiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import type { KiroProvider } from '../../src/kiro/provider.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
 import { HookBus } from '../../src/plugin-host/index.js';
@@ -35,6 +36,7 @@ import {
   framesWithMetering,
 } from '../helpers/event-stream.js';
 import { generateMinimalPdfBytes } from '../helpers/fixtures.js';
+import { wireJson } from '../helpers/wire.js';
 
 const API_KEY = 'sk-test-handlers';
 const MODEL = 'claude-opus-5-5';
@@ -58,9 +60,9 @@ function makeAxiosResponse(data: Buffer = Buffer.alloc(0)): AxiosResponse {
 
 /** Build a stub KiroProvider with configurable per-call behavior. */
 interface StubProviderBehavior {
-  callApi?: (body: string) => Promise<AxiosResponse>;
-  callApiStream?: (body: string) => Promise<AxiosResponse>;
-  callMcp?: (body: string) => Promise<AxiosResponse>;
+  callApi?: (request: KiroRequest) => Promise<AxiosResponse>;
+  callApiStream?: (request: KiroRequest) => Promise<AxiosResponse>;
+  callMcp?: (request: object) => Promise<AxiosResponse>;
 }
 
 function makeStubProvider(behavior: StubProviderBehavior = {}): KiroProvider {
@@ -335,8 +337,8 @@ describe('handlers: POST /claude/v1/messages - happy path', () => {
     // 集成套件(全设 false)都不会变红。捕获上游 JSON body 断言 directive 确实被注入。
     let sentBody = '';
     const provider = makeStubProvider({
-      callApi: async (body) => {
-        sentBody = body;
+      callApi: async (request) => {
+        sentBody = wireJson(request);
         return makeAxiosResponse(buildAssistantResponseFrame('done'));
       },
     });
@@ -355,8 +357,8 @@ describe('handlers: POST /claude/v1/messages - happy path', () => {
   it('identityOverride=false (default): directive absent from upstream body', async () => {
     let sentBody = '';
     const provider = makeStubProvider({
-      callApi: async (body) => {
-        sentBody = body;
+      callApi: async (request) => {
+        sentBody = wireJson(request);
         return makeAxiosResponse(buildAssistantResponseFrame('done'));
       },
     });
@@ -380,8 +382,8 @@ describe('handlers: POST /claude/v1/messages - happy path', () => {
     const pdfB64 = generateMinimalPdfBytes().toString('base64');
     let sentBody = '';
     const provider = makeStubProvider({
-      callApi: async (body) => {
-        sentBody = body;
+      callApi: async (request) => {
+        sentBody = wireJson(request);
         return makeAxiosResponse(buildAssistantResponseFrame('done'));
       },
     });
@@ -422,8 +424,8 @@ describe('handlers: POST /claude/v1/messages - happy path', () => {
     const pdfB64 = generateMinimalPdfBytes().toString('base64');
     let sentBody = '';
     const provider = makeStubProvider({
-      callApi: async (body) => {
-        sentBody = body;
+      callApi: async (request) => {
+        sentBody = wireJson(request);
         return makeAxiosResponse(buildAssistantResponseFrame('done'));
       },
     });

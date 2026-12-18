@@ -6,8 +6,9 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { stripReasoningContent, type WireKiroRequest } from '../../src/kiro/model/requests/kiro.js';
 import { ProviderError } from '../../src/kiro/provider-error.js';
-import { RetryExecutor } from '../../src/kiro/retry-executor.js';
+import { type RetryableRequest, RetryExecutor } from '../../src/kiro/retry-executor.js';
 import {
   makeRequest,
   makeStubAxios,
@@ -17,7 +18,17 @@ import {
 const INVALID_SIGNATURE_BODY =
   '{"message":"messages.1.content.0: Invalid `signature` in `thinking` block","reason":"THINKING_SIGNATURE_INVALID"}';
 
-const withReasoning = JSON.stringify({
+/** 对话请求:对象 body,带签名剥离钩子(同 provider 的主对话请求)。 */
+function conversation(body: unknown): RetryableRequest<WireKiroRequest> {
+  return {
+    ...makeRequest(),
+    body: body as WireKiroRequest,
+    encodeBody: (b) => JSON.stringify(b),
+    stripReasoning: stripReasoningContent,
+  };
+}
+
+const withReasoning = conversation({
   conversationState: {
     conversationId: 'c1',
     history: [
@@ -41,7 +52,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
     ]);
     const executor = new RetryExecutor(makeStubTokenManager(), client);
 
-    const res = await executor.execute(makeRequest(withReasoning));
+    const res = await executor.execute(withReasoning);
 
     expect(res.status).toBe(200);
     expect(post).toHaveBeenCalledTimes(2);
@@ -62,7 +73,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
   it('does not retry when the body carries no reasoningContent', async () => {
     const { client, post } = makeStubAxios([{ status: 400, data: INVALID_SIGNATURE_BODY }]);
     const executor = new RetryExecutor(makeStubTokenManager(), client);
-    const plain = JSON.stringify({
+    const plain = conversation({
       conversationState: {
         conversationId: 'c1',
         history: [
@@ -73,7 +84,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
       },
     });
 
-    await expect(executor.execute(makeRequest(plain))).rejects.toMatchObject({
+    await expect(executor.execute(plain)).rejects.toMatchObject({
       kind: { kind: 'thinking_signature_invalid', status: 400 },
     });
     expect(post).toHaveBeenCalledTimes(1);
@@ -86,7 +97,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
     ]);
     const executor = new RetryExecutor(makeStubTokenManager(), client);
 
-    const err = await executor.execute(makeRequest(withReasoning)).catch((e) => e);
+    const err = await executor.execute(withReasoning).catch((e) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect((err as ProviderError).kind).toEqual({
       kind: 'thinking_signature_invalid',
@@ -104,7 +115,7 @@ describe('RetryExecutor — THINKING_SIGNATURE_INVALID strip-retry', () => {
     ]);
     const executor = new RetryExecutor(makeStubTokenManager(), client);
 
-    await expect(executor.execute(makeRequest(withReasoning))).rejects.toMatchObject({
+    await expect(executor.execute(withReasoning)).rejects.toMatchObject({
       kind: { kind: 'bad_request', status: 400 },
     });
     expect(post).toHaveBeenCalledTimes(1);

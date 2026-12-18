@@ -46,6 +46,7 @@
 import type { AxiosResponse } from 'axios';
 import type { FastifyReply } from 'fastify';
 import { eventFromFrame } from '../kiro/model/events/base.js';
+import type { KiroRequest } from '../kiro/model/requests/kiro.js';
 import { createUpstreamDecoder } from '../kiro/parser/upstream-decoder.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
@@ -121,7 +122,7 @@ function createPingSse(): string {
  */
 export async function handleStreamRequest(
   provider: KiroProvider,
-  requestBody: string,
+  kiroRequest: KiroRequest,
   model: string,
   inputTokens: number,
   extractThinking: boolean,
@@ -282,7 +283,7 @@ export async function handleStreamRequest(
 
     let response: AxiosResponse;
     try {
-      response = await provider.callApiStream(requestBody, upstreamAbort.signal);
+      response = await provider.callApiStream(kiroRequest, upstreamAbort.signal);
     } catch (e) {
       if (aborted.value && abortUpstreamOnDisconnect) {
         // 主动 abort 上游导致的取消:客户端已断开,这是预期内的取消而非 upstream

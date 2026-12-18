@@ -29,13 +29,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const CREDENTIALS = { accessToken: 'tok', region: 'us-east-1' } as unknown as KiroCredentials;
 
-function makeRequest(): RetryableRequest {
+function makeRequest(): RetryableRequest<string> {
   return {
     label: 'Test',
     body: '{}',
     operation: 'generateAssistantResponse',
     buildHost: () => 'example.invalid',
-    transformBody: (b) => b,
+    encodeBody: (b) => b,
     axiosConfig: {},
     readErrorBody: async (res) => String(res.data ?? ''),
   };
