@@ -31,10 +31,14 @@ interface Sent {
   headers: Record<string, string | false>;
 }
 
-/** `configuration` = 上游下发的开关;传 Error 则开关请求失败。`replies` 逐次决定对话请求的响应。 */
+/**
+ * `configuration` = 上游下发的开关;传 Error 则开关请求失败。`replies` 逐次决定对话请求的响应。
+ * `modelPages` 逐页决定模型列表的响应,用完后一律回最后一页。
+ */
 function makeProvider(
   configuration: Record<string, unknown> | Error = {},
   replies: Array<{ status: number; data: string }> = [],
+  modelPages: Array<{ status?: number; data?: unknown }> = [],
 ) {
   const tokenManager = {
     config: () => ({ region: 'us-east-1', upstreamMaxSockets: 4 }),
@@ -46,6 +50,7 @@ function makeProvider(
   } as unknown as SingleTokenManager;
   const provider = new KiroProvider(tokenManager);
   const featureCalls: Sent[] = [];
+  const modelCalls: Sent[] = [];
   const sent: Sent[] = [];
   const client = (provider as unknown as { client: { post: unknown } }).client;
   client.post = vi.fn(
@@ -55,6 +60,11 @@ function makeProvider(
         featureCalls.push(call);
         if (configuration instanceof Error) throw configuration;
         return { status: 200, headers: {}, data: { configuration } };
+      }
+      if (cfg.headers['x-amz-target'] === 'KiroControlPlaneBearerService.ListAvailableModels') {
+        modelCalls.push(call);
+        const page = modelPages[Math.min(modelCalls.length, modelPages.length) - 1];
+        return { status: page?.status ?? 200, headers: {}, data: page?.data };
       }
       const reply = replies[sent.length];
       sent.push(call);
@@ -66,7 +76,7 @@ function makeProvider(
       };
     },
   );
-  return { provider, sent, featureCalls, tokenManager };
+  return { provider, sent, featureCalls, modelCalls, tokenManager };
 }
 
 const user = (content: string) => ({
@@ -291,6 +301,56 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
     expect(req.headers['amz-sdk-request']).toBe('attempt=1; max=3');
     expect(req.body.profileArn).toBe(ARN);
     expect(featureCalls).toHaveLength(0);
+  });
+
+  it('ListAvailableModels: control-plane host, KAS target / key order, one call per nextToken page', async () => {
+    const { provider, modelCalls, featureCalls } = makeProvider(
+      {},
+      [],
+      [
+        {
+          data: {
+            models: [{ modelId: 'claude-opus-5.5' }, { modelName: 'no id' }],
+            nextToken: 'page-2',
+          },
+        },
+        { data: { models: [{ modelId: 'gpt-5.6-sol' }], defaultModel: { modelId: 'auto' } } },
+      ],
+    );
+    expect([...((await provider.availableModelIds()) ?? [])]).toEqual([
+      'claude-opus-5.5',
+      'gpt-5.6-sol',
+    ]);
+    await provider.availableModelIds();
+    expect(modelCalls).toHaveLength(2);
+    expect(featureCalls).toHaveLength(0);
+
+    const [first, second] = modelCalls;
+    expect(first.url).toBe('https://management.us-east-1.kiro.dev/');
+    expect(first.headers.host).toBe('management.us-east-1.kiro.dev');
+    expect(first.headers['x-amz-target']).toBe('KiroControlPlaneBearerService.ListAvailableModels');
+    expect(first.headers['amz-sdk-request']).toBe('attempt=1; max=3');
+    expect(first.headers).not.toHaveProperty('x-amzn-kiro-attempt');
+    // 每页是一次独立的 SDK 调用
+    expect(first.headers['amz-sdk-invocation-id']).not.toBe(
+      second.headers['amz-sdk-invocation-id'],
+    );
+    expect(Object.keys(first.body)).toEqual(['origin', 'profileArn']);
+    expect(second.body).toEqual({ origin: 'KIRO_CLI', nextToken: 'page-2', profileArn: ARN });
+    expect(Object.keys(second.body)).toEqual(['origin', 'nextToken', 'profileArn']);
+  });
+
+  it('ListAvailableModels: stops after 10 pages; a failed lookup leaves the list undefined', async () => {
+    const paged = makeProvider(
+      {},
+      [],
+      [{ data: { models: [{ modelId: 'm' }], nextToken: 'more' } }],
+    );
+    expect([...((await paged.provider.availableModelIds()) ?? [])]).toEqual(['m']);
+    expect(paged.modelCalls).toHaveLength(10);
+
+    const denied = makeProvider({}, [], [{ status: 403, data: { message: 'denied' } }]);
+    await expect(denied.provider.availableModelIds()).resolves.toBeUndefined();
   });
 
   it('a false header value keeps axios from sending its default accept / accept-encoding', async () => {

@@ -7,7 +7,8 @@
 
 import fastifyCors from '@fastify/cors';
 import type { FastifyInstance } from 'fastify';
-import { createPostChatCompletions, getOpenAiModels } from '../openai/handlers.js';
+import { createPostChatCompletions } from '../openai/handlers.js';
+import { getOpenAiModelsResponse } from '../openai/models-catalog.js';
 import { createPostResponses } from '../openai/responses/handlers.js';
 import { createPostStandaloneSearch } from '../openai/web-search.js';
 import { createApiKeyAuthHook } from '../shared/auth-hook.js';
@@ -35,7 +36,9 @@ export async function registerOpenAiRoutes(
   // `ClaudeRoutesDeps` 是 `PostMessagesDeps` 的结构超集(多一个 apiKey)。
   const postChatCompletions = createPostChatCompletions(deps);
 
-  fastify.get('/models', getOpenAiModels);
+  fastify.get('/models', async () =>
+    getOpenAiModelsResponse(await deps.kiroProvider.availableModelIds()),
+  );
   fastify.post('/chat/completions', { bodyLimit: MAX_BODY_SIZE }, postChatCompletions);
   // Responses API(Codex CLI 走这条;wire_api=responses)。
   fastify.post('/responses', { bodyLimit: MAX_BODY_SIZE }, createPostResponses(deps));

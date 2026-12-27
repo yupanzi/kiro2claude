@@ -130,6 +130,7 @@ async function buildApp({ layer = true, reply = 'hi', plugin }: AppOptions = {})
       calls++;
       return axiosResponse(bufferStream(frames));
     },
+    availableModelIds: async () => undefined,
   } as unknown as KiroProvider;
 
   const app = Fastify({ logger: false });

@@ -1,15 +1,14 @@
 /**
- * OpenAI `GET /openai/v1/models` 目录。
- *
- * 复用 claude/models-catalog.ts 的 `MODELS`(GPT + Claude 全量)转成 OpenAI `/v1/models` 形状,
+ * OpenAI `GET /openai/v1/models`:与 Claude 端点列同一批条目(`listedModels`),转成 OpenAI 形状,
  * `owned_by` 沿用条目自身的值(gpt→openai,claude→anthropic)。
  */
 
-import { MODELS } from '../claude/models-catalog.js';
+import { listedModels } from '../claude/models-catalog.js';
+import type { Model } from '../claude/types.js';
 import type { OpenAiModel, OpenAiModelsResponse } from './types.js';
 
 /** 把 Claude 目录条目转成 OpenAI model 形状。 */
-function toOpenAiModel(m: (typeof MODELS)[number]): OpenAiModel {
+function toOpenAiModel(m: Model): OpenAiModel {
   return {
     id: m.id,
     object: 'model',
@@ -18,13 +17,9 @@ function toOpenAiModel(m: (typeof MODELS)[number]): OpenAiModel {
   };
 }
 
-/** 静态目录:模块加载时构建一次,只读共享(每个 GET /models 直接返回)。 */
-const OPENAI_MODELS_RESPONSE: OpenAiModelsResponse = {
-  object: 'list',
-  data: MODELS.map(toOpenAiModel),
-};
-
-/** OpenAI `/models` 响应(list 形状)。 */
-export function getOpenAiModelsResponse(): OpenAiModelsResponse {
-  return OPENAI_MODELS_RESPONSE;
+/** OpenAI `/models` 响应(list 形状);`available` 同 `listedModels`。 */
+export function getOpenAiModelsResponse(
+  available: ReadonlySet<string> | undefined,
+): OpenAiModelsResponse {
+  return { object: 'list', data: listedModels(available).map(toOpenAiModel) };
 }

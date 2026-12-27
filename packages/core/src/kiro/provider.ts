@@ -26,6 +26,9 @@ import https from 'node:https';
 import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 
+import { getLogger } from '../shared/logger.js';
+import type { AccountCache } from './account-cache.js';
+import { availableModelsCache } from './available-models.js';
 import { getKiroClientProfile } from './client-profile.js';
 import { normalizeCreateResponseError } from './create-response/errors.js';
 import { toCreateResponseRequest } from './create-response/request.js';
@@ -46,7 +49,7 @@ import {
   type RetryableRequest,
   RetryExecutor,
 } from './retry-executor.js';
-import type { SingleTokenManager } from './token-manager.js';
+import type { CallContext, SingleTokenManager } from './token-manager.js';
 import { orderMembers, WIRE_MEMBERS } from './wire-order.js';
 
 /**
@@ -62,6 +65,10 @@ export function buildUpstreamAgentOptions(maxSockets: number): https.AgentOption
 /** KAS 拉功能开关的超时。 */
 const FEATURE_CONFIG_TIMEOUT_MS = 5_000;
 
+/** KAS 拉模型列表:最多翻几页,整次(含全部页)的超时。 */
+const LIST_MODELS_MAX_PAGES = 10;
+const LIST_MODELS_TIMEOUT_MS = 30_000;
+
 export class KiroProvider {
   private tokenManager: SingleTokenManager;
   /** 共享 HTTP 客户端 */
@@ -70,6 +77,8 @@ export class KiroProvider {
   private executor: RetryExecutor;
   /** 上游按账号下发的功能开关,决定对话走哪条 API、报哪个会话模式 */
   private features: FeatureConfigService;
+  /** 账号可用的上游模型,`/models` 据此取交集 */
+  private models: AccountCache<ReadonlySet<string>>;
 
   constructor(tokenManager: SingleTokenManager) {
     this.tokenManager = tokenManager;
@@ -79,11 +88,15 @@ export class KiroProvider {
     this.client = axios.create({ timeout: 720_000, httpsAgent });
     this.executor = new RetryExecutor(tokenManager, this.client);
     this.features = new FeatureConfigService(() => this.fetchFeatureConfiguration());
+    this.models = availableModelsCache(() => this.fetchAvailableModels());
   }
 
-  /** host header（按凭据 region 动态构造） */
-  private buildHost(credentials: KiroCredentials): string {
-    return `runtime.${credentialEffectiveApiRegion(credentials, this.tokenManager.config())}.kiro.dev`;
+  /** host header(按凭据 region 动态构造);`management` = KAS 控制面 */
+  private buildHost(
+    credentials: KiroCredentials,
+    service: 'runtime' | 'management' = 'runtime',
+  ): string {
+    return `${service}.${credentialEffectiveApiRegion(credentials, this.tokenManager.config())}.kiro.dev`;
   }
 
   // ========================================================================
@@ -101,6 +114,20 @@ export class KiroProvider {
    */
   async callApiStream(request: KiroRequest, signal?: AbortSignal): Promise<AxiosResponse> {
     return this.executor.execute(await this.buildMainApiRequest(request, true, signal));
+  }
+
+  /**
+   * 账号可用的上游 model id;从没拉成功过,或凭据此刻不可用,为 undefined(`/models` 列全量,凭据的
+   * 错误留给对话请求去报)。
+   */
+  async availableModelIds(): Promise<ReadonlySet<string> | undefined> {
+    let identity: string | undefined;
+    try {
+      identity = (await this.tokenManager.acquireContext()).credentials.profileArn;
+    } catch {
+      return undefined;
+    }
+    return this.models.get(identity);
   }
 
   /** 发送 MCP API 请求（WebSearch 等工具走这条路径）;`request` 是 JSON-RPC 请求对象。 */
@@ -163,22 +190,64 @@ export class KiroProvider {
    * 路径的错误分类与换 token 重试。
    */
   private async fetchFeatureConfiguration(): Promise<unknown> {
-    const { credentials, token } = await this.tokenManager.acquireContext();
+    const context = await this.tokenManager.acquireContext();
     const profile = getKiroClientProfile();
-    const { url, headers, transport } = operationRequest(
+    return this.postOnce(
       'getFeatureConfiguration',
-      this.buildHost(credentials),
-      token,
-    );
-    applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS.getFeatureConfiguration);
-    const body = withProfileArn(
+      this.buildHost(context.credentials),
+      context,
       { origin: profile.kas.body.origin, version: profile.kiroCliVersion },
-      credentials.profileArn,
-      WIRE_MEMBERS.getFeatureConfiguration,
+      { timeout: FEATURE_CONFIG_TIMEOUT_MS },
     );
-    const response = await this.client.post(url, JSON.stringify(body), {
+  }
+
+  /**
+   * 拉账号可用的上游 model id(`ListAvailableModels`)。照 KAS:按 `nextToken` 翻页,每页一次独立的
+   * 调用,丢掉没有 modelId 的条目。不走 `RetryExecutor`,理由同功能开关:失败只让 `/models` 沿用旧列表。
+   */
+  private async fetchAvailableModels(): Promise<string[]> {
+    const context = await this.tokenManager.acquireContext();
+    const host = this.buildHost(context.credentials, 'management');
+    const origin = getKiroClientProfile().kas.body.origin;
+    const signal = AbortSignal.timeout(LIST_MODELS_TIMEOUT_MS);
+    const ids: string[] = [];
+    let nextToken: string | undefined;
+    for (let page = 0; page < LIST_MODELS_MAX_PAGES; page++) {
+      const data = ((await this.postOnce(
+        'listAvailableModels',
+        host,
+        context,
+        nextToken ? { origin, nextToken } : { origin },
+        { signal },
+      )) ?? {}) as { models?: unknown; nextToken?: unknown };
+      for (const model of Array.isArray(data.models) ? data.models : []) {
+        const id = (model as { modelId?: unknown } | null)?.modelId;
+        if (typeof id === 'string' && id) ids.push(id);
+      }
+      nextToken = typeof data.nextToken === 'string' && data.nextToken ? data.nextToken : undefined;
+      if (!nextToken) return ids;
+    }
+    getLogger().warn({
+      msg: 'upstream model list pagination cap reached, dropping further pages',
+      max_pages: LIST_MODELS_MAX_PAGES,
+    });
+    return ids;
+  }
+
+  /** 不重试的单发请求(功能开关、模型列表):补 profileArn 并按 schema 排键,非 200 以抛错表示。 */
+  private async postOnce(
+    operation: 'getFeatureConfiguration' | 'listAvailableModels',
+    host: string,
+    { credentials, token }: CallContext,
+    body: object,
+    config: { timeout?: number; signal?: AbortSignal },
+  ): Promise<unknown> {
+    const { url, headers, transport } = operationRequest(operation, host, token);
+    applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS[operation]);
+    const wireBody = withProfileArn(body, credentials.profileArn, WIRE_MEMBERS[operation]);
+    const response = await this.client.post(url, JSON.stringify(wireBody), {
       headers,
-      timeout: FEATURE_CONFIG_TIMEOUT_MS,
+      ...config,
       validateStatus: () => true,
       transport,
     });

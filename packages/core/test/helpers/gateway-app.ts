@@ -20,11 +20,13 @@ export interface GatewayAppOptions {
   headers?: Record<string, string>;
   /** 传入则逐次记下发往上游的请求体 */
   bodies?: Array<Record<string, unknown>>;
+  /** 账号可用的上游 model id;默认没拉到(`/models` 列全量) */
+  availableModels?: ReadonlySet<string>;
 }
 
 export async function buildGatewayApp(
   upstream: Buffer[],
-  { headers = {}, bodies }: GatewayAppOptions = {},
+  { headers = {}, bodies, availableModels }: GatewayAppOptions = {},
 ): Promise<FastifyInstance> {
   const respond = (request: KiroRequest, data: unknown) => {
     bodies?.push(JSON.parse(wireJson(request)));
@@ -38,6 +40,7 @@ export async function buildGatewayApp(
     kiroProvider: {
       callApi: async (request: KiroRequest) => respond(request, Buffer.concat(upstream)),
       callApiStream: async (request: KiroRequest) => respond(request, chunks()),
+      availableModelIds: async () => availableModels,
     } as unknown as KiroProvider,
     identityOverride: false,
     rejectUnsupportedDocuments: false,

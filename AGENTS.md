@@ -32,7 +32,7 @@ packages/core/src/
 ├── shared/          横切层:鉴权 / wire-format errors / logger / paths / reqId-ALS / 下游 HTTP 压缩
 ├── plugin-host/     插件契约实现(hook-bus / usage-finish-event / capability-registry / loader)
 ├── routes/          HTTP 装配层:claude / openai / kiro / health
-├── kiro/            上游适配层:token-manager / client-profile / provider / retry-executor / parser / feature-config /
+├── kiro/            上游适配层:token-manager / client-profile / provider / retry-executor / parser / feature-config / available-models(与前者共用 account-cache)/
 │                    create-response/(GAR body ↔ `/v1/responses`)/ operation-request / wire-order;
 │                    GetUsageLimits 由 index.ts 适配成 'usage-limits' capability
 ├── claude/          下游兼容层:converter.ts(Claude→Kiro 请求)、stream.ts(SSE 状态机;buildClaudeUsagePayload /
@@ -53,7 +53,7 @@ packages/core/src/
 |---|---|
 | `KIRO2CLAUDE_*` 环境变量 | `model/schemas/config-schema.ts` + `.env.example`;例外 `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 直读 `process.env`(auto-capture 运行期改写) |
 | Plugin 契约 | `packages/plugin-api/src/types.ts`;`docs/PLUGIN-DEVELOPMENT.md` + `packages/examples/echo-plugin/` |
-| 支持哪些模型 / 加模型同改哪几处 | `claude/models-catalog.ts` + `MODEL_TRAITS` + `mapModel()`;清单见 PITFALLS「支持哪些模型」 |
+| 支持哪些模型 / 加模型同改哪几处 | `claude/models-catalog.ts` + `MODEL_TRAITS` + `mapModel()`;清单见 PITFALLS「支持哪些模型」;`/models` 与账号可用模型取交集,见 `kiro/available-models.ts` |
 | 原生 reasoning / context window / effort | `converter.ts` 的 `getContextWindowSize()`、`effectiveThinking()` → `buildAdditionalModelRequestFields()` / `resolveEffort()` / `defaultEffort()`;OpenAI 侧 `reasoningConfigFromEffort` |
 | Codex 工具 / freeform 双向 | `openai/responses/converter.ts` `collectTools` + `expandNamespaces`;`openai/freeform-tool.ts`,下行经 `customToolNames` 还原 |
 | OpenAI 缓存命中 / 推理往返 | `resolveCacheReadTokens`;`claude/reasoning-envelope.ts` + `claude/stream/opaque-reasoning.ts`(Messages `redacted_thinking`、Responses `encrypted_content`,Chat 不回传) |

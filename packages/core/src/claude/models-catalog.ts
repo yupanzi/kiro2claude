@@ -1,7 +1,9 @@
 /**
- * Static model catalog for `GET /claude/v1/models`. New model: add an entry here.
+ * 网关的模型目录(两个协议的 `GET /models` 共用);加模型在这里加一条。`/models` 只列账号此刻可用的
+ * 条目,来源见 `kiro/available-models.ts`。
  */
 
+import { mapModel } from './converter.js';
 import type { Model, ModelsResponse } from './types.js';
 
 /** Full list of Claude model identifiers exposed by this proxy. */
@@ -122,10 +124,15 @@ export const MODELS: Model[] = [
   },
 ];
 
-/** Shape the catalog as the `list`-typed response expected by clients. */
-export function getModelsResponse(): ModelsResponse {
-  return {
-    object: 'list',
-    data: MODELS,
-  };
+/** 目录与账号可用模型(上游 id)的交集,`-thinking` 变体随基础模型;`available` 为 undefined 时列全量。 */
+export function listedModels(available: ReadonlySet<string> | undefined): Model[] {
+  if (available === undefined) return MODELS;
+  return MODELS.filter((m) => {
+    const upstreamId = mapModel(m.id);
+    return upstreamId !== undefined && available.has(upstreamId);
+  });
+}
+
+export function getModelsResponse(available: ReadonlySet<string> | undefined): ModelsResponse {
+  return { object: 'list', data: listedModels(available) };
 }

@@ -54,6 +54,7 @@ function makeProvider(frames: Buffer[]): KiroProvider {
     callApi: async () => bufferResponse(Buffer.concat(frames)),
     callApiStream: async () => streamResponse(bufferStream(frames)),
     callMcp: async () => streamResponse(bufferStream(frames)),
+    availableModelIds: async () => undefined,
   } as unknown as KiroProvider;
 }
 

@@ -2,7 +2,6 @@
  * Claude API route handlers — thin glue between Fastify routes and the
  * specialized modules:
  *
- *   - `models-catalog.ts`       — static model list
  *   - `request-validator.ts`    — model-name thinking override
  *   - `error-mapper.ts`         — provider error → HTTP reply
  *   - `stream-handler.ts`       — SSE streaming path
@@ -27,7 +26,6 @@ import {
 } from './converter.js';
 import { captureEmptyRequest, type MessageHandlerResult } from './empty-capture.js';
 import { mapConversionError } from './error-mapper.js';
-import { getModelsResponse } from './models-catalog.js';
 import { handleNonStreamRequest } from './non-stream-handler.js';
 import { overrideThinkingFromModelName } from './request-validator.js';
 import {
@@ -39,15 +37,6 @@ import { handleStreamRequest } from './stream-handler.js';
 import { buildToolTextRegistry } from './tool-call-text.js';
 import type { CountTokensResponse, MessagesRequest } from './types.js';
 import { handleWebsearchRequest, hasWebSearchTool } from './websearch.js';
-
-// ============================================================================
-// GET /claude/v1/models
-// ============================================================================
-
-export async function getModels(_request: FastifyRequest, reply: FastifyReply): Promise<void> {
-  getLogger().info('GET /claude/v1/models');
-  reply.send(getModelsResponse());
-}
 
 // ============================================================================
 // POST /claude/v1/messages

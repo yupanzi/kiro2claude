@@ -61,6 +61,7 @@ function makeStubProvider(behavior: StubProviderBehavior = {}): KiroProvider {
     callApi: vi.fn(behavior.callApi ?? (async () => makeAxiosResponse())),
     callApiStream: vi.fn(behavior.callApiStream ?? (async () => makeAxiosResponse())),
     callMcp: vi.fn(behavior.callMcp ?? (async () => makeAxiosResponse())),
+    availableModelIds: async () => undefined,
   } as unknown as KiroProvider;
 }
 

@@ -6,7 +6,8 @@
 import fastifyCors from '@fastify/cors';
 import type { FastifyInstance } from 'fastify';
 
-import { countTokens, createPostMessages, getModels } from '../claude/handlers.js';
+import { countTokens, createPostMessages } from '../claude/handlers.js';
+import { getModelsResponse } from '../claude/models-catalog.js';
 import type { KiroProvider } from '../kiro/provider.js';
 import type { HookBus } from '../plugin-host/index.js';
 import { createApiKeyAuthHook } from '../shared/auth-hook.js';
@@ -64,7 +65,9 @@ export async function registerClaudeRoutes(
   // `ClaudeRoutesDeps` structurally extends `PostMessagesDeps` (extra `apiKey` is harmless).
   const postMessagesHandler = createPostMessages(deps);
 
-  fastify.get('/models', getModels);
+  fastify.get('/models', async () =>
+    getModelsResponse(await deps.kiroProvider.availableModelIds()),
+  );
   fastify.post('/messages', { bodyLimit: MAX_BODY_SIZE }, postMessagesHandler);
   fastify.post('/messages/count_tokens', { bodyLimit: MAX_BODY_SIZE }, countTokens);
 }

@@ -270,7 +270,7 @@ Claude Code 已声明将停用经网关会话的分类器请求(Anthropic API �
 - 顶层 `systemPrompt` 上游 400(KAS 也不发)。
 - KAS 只对 thinking enum 同时含 disabled 与 adaptive 的模型发 `thinking.type`,常开模型只发 effort,从不发 `between_tools`;客户端没指定时发 schema 的默认 effort;关思考时 effort 照发,xhigh / max 压到 high。常开模型若带 `display`,上游要求 `thinking.type` 同时出现。
 - 逐模型:opus-5.5 只有 adaptive(显式 disabled → 400 `ValidationException`);sonnet-5.5 是 adaptive / between_tools(disabled 同样 400);haiku-5.5、sonnet-5 是 adaptive / disabled。默认 effort 写在 `MODEL_TRAITS`。
-- 其它:`ListAvailableModels` 走 KAS 控制面 `management.{region}.kiro.dev`(直打入口见 `claude-rate-probe.ts` 的 `models` 阶段);`kiro-cli --effort` 与 `/effort` 在非交互和 legacy UI 下不上 wire;Claude Code 的 `thinking.display`、`context_management` 与 beta 头均透传,启动时的 `HEAD /claude/api/hello` 回 404 无妨。
+- 其它:`ListAvailableModels` 走 KAS 控制面 `management.{region}.kiro.dev`(`KiroProvider.listAvailableModels`;逐模型字段的直打入口见 `claude-rate-probe.ts` 的 `models` 阶段);`kiro-cli --effort` 与 `/effort` 在非交互和 legacy UI 下不上 wire;Claude Code 的 `thinking.display`、`context_management` 与 beta 头均透传,启动时的 `HEAD /claude/api/hello` 回 404 无妨。
 
 真相源 `claude/converter.ts`(`effectiveThinking` / `buildAdditionalModelRequestFields` 头注释)、`claude/types.ts`(`normalizeThinking`)。网关自己的取舍:常开模型收到 `disabled`(含归一后的 `between_tools`)时 effort 缺省取 low,客户端显式 effort 优先。`effectiveThinking` 是唯一判定:上游字段与响应侧 thinking 通道(`responseThinkingEnabled`)若各算各的,未提 thinking 的流式请求会先开一个空 text 块。`-thinking` 后缀只在 Messages 端点开 adaptive(`request-validator.ts`)。守卫另有 `test/claude/native-effort-integrity.test.ts`。
 
@@ -282,6 +282,7 @@ Claude Code 已声明将停用经网关会话的分类器请求(Anthropic API �
 - **加 Claude 模型**:`MODEL_TRAITS` 一行(按上游 schema 填 `defaultEffort` / `alwaysOn`)/ claude catalog / plugin-derived `CLAUDE_MODELS` 一行;`CLAUDE_FAMILIES` 由 `MODEL_TRAITS` 推出。
 - 两类都要同步 README「支持的模型」表(守卫 `test/static/readme-models-table.test.ts`)。Fable 系列 Kiro 尚未提供。
 - 下线模型就删它那一行。表外的版本与不带版本号的写法一律 400、不降级:静默换模型会让计费与能力对不上客户端的认知。
+- `/models` 只列目录与账号此刻可用模型(`ListAvailableModels`)的交集,刷新规则见 `kiro/available-models.ts` 头注释;还没拉到时列全量,请求侧不看这张表。上游新增的模型不会自动出现(网关没有它的 traits 与计价),从日志 `upstream available models resolved` 的 `model_ids` 发现(列表变了才记)。
 - **amazon-ergo**:只收文本(上游 `supportedInputTypes` 只有 `TEXT`,图片换成 `UNSUPPORTED_IMAGE_PLACEHOLDER`)。占位文案要叫模型别猜,否则 ergo 会逐像素 OCR、编造文字。推理常开;schema 的 effort 用 pattern 而非 enum,KAS 因此从不发,网关只在客户端指定时发。按 conversationId 命中,上游给每个请求加约 4K token 前缀;大输入连发会触发 429 `kiro:credit_consumption_rate_exceeded`。计价常数在 plugin-derived `ERGO_*`。
 
 **derived 价格表只管 `claudeEquivalentCostUsd`,反演用的是 Kiro 的计价**:Kiro 按上游 rateMultiplier 计价,与 Anthropic 标价不成比例,所以每行的 `kiro` 单独登记(`kiroBilling` / `kiroBillingFromList`,按 prompt 长度分档的填 `longContextTier`)。逐模型标定结论在 `CLAUDE_MODELS` 各行注释:opus-5.5 / sonnet-5.5 的未命中输入带 1.942× 溢价;sonnet-5 就在倍率线上;haiku-5.5 = 标价 × 0.4617,prompt 超 100K 整单 ×5。

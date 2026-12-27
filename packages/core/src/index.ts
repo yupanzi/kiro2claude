@@ -182,6 +182,9 @@ async function main(): Promise<void> {
     );
   }
 
+  // 账号可用的模型列表:同 kiro-cli 会话启动时就拉一次,不阻塞启动(失败只影响 `/models`)。
+  void kiroProvider.availableModelIds();
+
   // plugin host 基础设施;插件在下方 discovery 阶段注册。
   const hookBus = new HookBus();
   const capabilities = new CapabilityRegistry();

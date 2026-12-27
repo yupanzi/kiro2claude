@@ -1,7 +1,5 @@
 /**
- * OpenAI 兼容路由 handler(薄胶水,镜像 claude/handlers.ts):
- *   - GET  /models
- *   - POST /chat/completions
+ * OpenAI 兼容路由 handler(薄胶水,镜像 claude/handlers.ts):`POST /chat/completions`。
  *
  * 复用 claude 链路:convertOpenAiRequest → convertRequest → toKiroRequest → provider;只有协议
  * 翻译是 OpenAI 特有。deps 与 Claude 同集(PostMessagesDeps)。
@@ -22,7 +20,6 @@ import { getLogger } from '../shared/logger.js';
 import { getRequestContext } from '../shared/request-context.js';
 import { countAllTokens } from '../token.js';
 import { convertOpenAiRequest } from './converter.js';
-import { getOpenAiModelsResponse } from './models-catalog.js';
 import { handleOpenAiNonStreamRequest } from './non-stream-handler.js';
 import {
   chatCompletionRequestSchema,
@@ -30,18 +27,6 @@ import {
 } from './schemas/chat-completion-schema.js';
 import { handleOpenAiStreamRequest } from './stream-handler.js';
 import { createOpenAiError } from './types.js';
-
-// ============================================================================
-// GET /openai/v1/models
-// ============================================================================
-
-export async function getOpenAiModels(
-  _request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<void> {
-  getLogger().info('GET /openai/v1/models');
-  reply.send(getOpenAiModelsResponse());
-}
 
 // ============================================================================
 // POST /openai/v1/chat/completions

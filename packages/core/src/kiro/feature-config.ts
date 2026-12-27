@@ -13,12 +13,13 @@
  *     看的是**生效**的模式,所以默认模式为 `default-v2` 时只开主开关仍走 GAR。
  * 开关组合矩阵见 `test/kiro/feature-config.test.ts`。
  *
- * 刷新规则同 KAS:缓存 15 分钟;请求超时 5 秒;失败 60 秒后再试,期间沿用上次成功的值,从未成功过
- * 则用 KAS 的默认值(GAR + profile 的默认模式)。只有第一次查询(不论成败)要等,之后在后台刷新。
+ * 刷新规则同 KAS(`AccountCache`):缓存 15 分钟;请求超时 5 秒;失败 60 秒后再试;从未成功过则用
+ * KAS 的默认值(GAR + profile 的默认模式)。
  */
 
 import { createHash } from 'node:crypto';
 import { getLogger } from '../shared/logger.js';
+import { AccountCache } from './account-cache.js';
 import { getKiroClientProfile } from './client-profile.js';
 
 const KEY_SALT = 'kiro-feature-config-key-salt-3e9b1d7a';
@@ -82,68 +83,42 @@ export function parseFeatureConfiguration(
   };
 }
 
-/** 一个账号(profileArn)的开关状态。 */
-interface AccountFlags {
-  identity: string | undefined;
-  routing: UpstreamRouting;
-  /** 刷新进行中为 Infinity */
-  nextRefreshAt: number;
-  /** 第一次查询,不论成败;请求只等它 */
-  firstLookup: Promise<void> | undefined;
-}
-
 export class FeatureConfigService {
-  private account: AccountFlags | undefined;
+  private readonly cache: AccountCache<UpstreamRouting>;
 
   /** `fetchConfiguration` 发一次请求并返回响应体;非 2xx / 网络错误以抛错表示。 */
-  constructor(
-    private readonly fetchConfiguration: () => Promise<unknown>,
-    private readonly now: () => number = Date.now,
-  ) {}
+  constructor(fetchConfiguration: () => Promise<unknown>, now: () => number = Date.now) {
+    this.cache = new AccountCache(
+      {
+        load: async () => {
+          // 每次解析时读 profile:它可能在运行期被自动抓包改写
+          const routing = parseFeatureConfiguration(
+            await fetchConfiguration(),
+            effectiveMainAgentMode(DEFAULT_ROUTING),
+          );
+          if (!routing) throw new Error('unexpected feature configuration shape');
+          getLogger().info({
+            msg: 'upstream feature configuration resolved',
+            create_response: routing.createResponse,
+            main_agent_mode: effectiveMainAgentMode(routing),
+          });
+          return routing;
+        },
+        ttlMs: TTL_MS,
+        retryMs: RETRY_AFTER_FAILURE_MS,
+        onError: (e, hadPrevious) =>
+          getLogger().warn({
+            msg: 'upstream feature configuration unavailable, keeping previous routing',
+            had_previous: hadPrevious,
+            error: String(e),
+          }),
+      },
+      now,
+    );
+  }
 
   /** `identity` 标识账号(profileArn):换号后旧开关作废。 */
   async resolve(identity: string | undefined): Promise<UpstreamRouting> {
-    if (!this.account || this.account.identity !== identity) {
-      this.account = {
-        identity,
-        routing: DEFAULT_ROUTING,
-        nextRefreshAt: 0,
-        firstLookup: undefined,
-      };
-    }
-    const { account } = this;
-    if (this.now() >= account.nextRefreshAt) {
-      const lookup = this.refresh(account);
-      account.firstLookup ??= lookup;
-    }
-    await account.firstLookup;
-    return account.routing;
-  }
-
-  private async refresh(account: AccountFlags): Promise<void> {
-    const log = getLogger();
-    account.nextRefreshAt = Number.POSITIVE_INFINITY;
-    try {
-      // 每次解析时读 profile:它可能在运行期被自动抓包改写
-      const routing = parseFeatureConfiguration(
-        await this.fetchConfiguration(),
-        effectiveMainAgentMode(DEFAULT_ROUTING),
-      );
-      if (!routing) throw new Error('unexpected feature configuration shape');
-      account.routing = routing;
-      account.nextRefreshAt = this.now() + TTL_MS;
-      log.info({
-        msg: 'upstream feature configuration resolved',
-        create_response: routing.createResponse,
-        main_agent_mode: effectiveMainAgentMode(routing),
-      });
-    } catch (e) {
-      account.nextRefreshAt = this.now() + RETRY_AFTER_FAILURE_MS;
-      log.warn({
-        msg: 'upstream feature configuration unavailable, keeping previous routing',
-        had_previous: account.routing !== DEFAULT_ROUTING,
-        error: String(e),
-      });
-    }
+    return (await this.cache.get(identity)) ?? DEFAULT_ROUTING;
   }
 }

@@ -22,6 +22,7 @@
 | `amazon-ergo` | 1M | 原生,常开 |
 
 - 两个协议端点共用同一份目录,真相源 [`models-catalog.ts`](./packages/core/src/claude/models-catalog.ts);每个 Claude 模型另有 `-thinking` 变体
+- `/models` 只列账号此刻可用的模型(上游模型列表与本表的交集,5 分钟刷新;还没拉到时列全表);上游新增的模型要等网关登记后才会出现
 - 「常开」= 上游不接受关闭 thinking:客户端发 `disabled` 时改用 `low` effort,响应照常带 thinking
 - 模型名按家族 + 版本号识别(GPT 只认 5.6 + 变体),容忍大小写、日期快照、`[1m]` 等写法差异;表外的版本与不带版本号的写法(如 `claude-opus`、`gpt-5.5-sol`)一律返回 400,不降级成别的模型
 - 计价差异:Opus 5.5 / Sonnet 5.5 冷请求有溢价,Haiku 5.5 与 GPT 的长 prompt 整单加价,系数见 [`plugin-derived`](./packages/plugin-derived/)

@@ -75,6 +75,7 @@ export const WIRE_MEMBERS = {
   toolSpecification: ['inputSchema', 'name', 'description'],
   invokeMcp: ['id', 'method', 'profileArn', 'jsonrpc', 'params'],
   getFeatureConfiguration: ['origin', 'version', 'profileArn'],
+  listAvailableModels: ['origin', 'nextToken', 'profileArn'],
   /** OIDC 刷新(Rust SDK,按成员名字母序) */
   createToken: ['clientId', 'clientSecret', 'grantType', 'refreshToken'],
 } as const;
