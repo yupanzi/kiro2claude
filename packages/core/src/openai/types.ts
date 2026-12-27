@@ -80,9 +80,8 @@ export interface OpenAiUsage {
   total_tokens: number;
   /** `cached_tokens` ⊆ prompt_tokens,来自 plugin 的缓存反演(见 `resolveCacheReadTokens`)。 */
   prompt_tokens_details: { cached_tokens: number };
-  // plugin 注入的命名空间扩展字段（`kiro_metering` / `kiro_derived`）。标准字段
-  // 以上方显式声明为准；索引签名只为 `addExtension` 的扩展开门。core 从不
-  // 按名引用这些键。OpenAI 客户端忽略 usage 内未知字段，安全。
+  // plugin 注入的扩展字段(`kiro_metering` / `kiro_derived`):标准字段以上方声明为准,索引签名
+  // 只为 `addExtension` 开门,core 不按名引用。OpenAI 客户端忽略 usage 内未知字段。
   [key: string]: unknown;
 }
 

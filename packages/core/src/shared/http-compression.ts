@@ -1,32 +1,32 @@
 /**
- * 下游 HTTP 透明压缩:请求体按 `Content-Encoding` 解压,`reply.send` 发出的响应按
- * `Accept-Encoding` 协商压缩。只在客户端主动协商时生效,handler / 转换 / 计费逻辑一概不知情。
+ * 下游 HTTP 透明压缩:请求体按 `Content-Encoding` 解压,`reply.send` 的响应按 `Accept-Encoding`
+ * 协商压缩。只在客户端主动协商时生效,handler / 转换 / 计费逻辑不知情。
  *
  * ## 兼容性(红线)
  *
- * - 不带 `Content-Encoding`(或为 `identity`)的请求:原样交给 Fastify,与没有这一层时完全相同。
+ * - 不带 `Content-Encoding`(或 `identity`)的请求:原样交给 Fastify。
  * - 不带 `Accept-Encoding`(或只接受 `identity`)的客户端:响应字节不变。
- * - **唯一的例外**:带了 `Content-Encoding`(`identity` 除外)的请求一律按声明解码,即使 body 实际是
- *   明文 —— 认识的 coding 解不开 → 400,不认识的 → 415。
+ * - 唯一例外:带 `Content-Encoding`(`identity` 除外)的请求一律按声明解码,即使 body 是明文 ——
+ *   认识的 coding 解不开 → 400,不认识的 → 415。
  *
  * ## 覆盖面
  *
- * - **只装在 Claude / OpenAI 路由自己的作用域里**(`routes/claude.ts`、`routes/openai.ts`)。装到根上会
- *   波及插件路由:插件拿到解压后的 body 却仍看到压缩时的头,流式响应被攒住,插件自己注册
- *   `@fastify/compress` 时 decorator 冲突、进程起不来。
- * - **SSE 不压缩**。流式 handler 直写 `reply.raw`,不经过 `onSend`;在外面套 zlib 会让
- *   `safeWrite` / `awaitDrain` 读到 zlib 流而非 socket 的状态,断连检测、背压与 drain 计费全部失真。
- * - 只管网关与下游客户端之间;上游(Kiro)的 wire 以 kiro-cli profile 为准,见 `kiro/client-profile.ts`。
+ * - 只装在 Claude / OpenAI 路由自己的作用域(`routes/claude.ts`、`routes/openai.ts`)。装到根上会
+ *   波及插件:拿到解压后的 body 却看到压缩时的头、流式响应被攒住、插件自注册 `@fastify/compress`
+ *   时 decorator 冲突起不来。
+ * - SSE 不压缩:流式 handler 直写 `reply.raw`;套 zlib 会让 `safeWrite` / `awaitDrain` 读到 zlib 流
+ *   而非 socket,断连检测、背压与 drain 计费全部失真。
+ * - 只管网关与下游之间;上游 wire 以 kiro-cli profile 为准(`kiro/client-profile.ts`)。
  *
  * ## 请求解压的四条规则
  *
- * 1. **先鉴权再解压**。路由的鉴权在 `preHandler`,晚于 body 解析;几百字节能解出 50 MB JSON,
- *    不先验 key 就等于让任何人低成本卡住事件循环。明文请求的鉴权时机不变。
- * 2. **只接受一层 coding**,多层 → 415。多层时中间层的输出没有上限,头里还能塞几千个 coding。
- * 3. **解压量以路由 bodyLimit 封顶**(`maxOutputLength`),越限即停。`@fastify/compress@9.4.2` 自带的
- *    解压在 413 之后仍会把剩余输入解到底,所以关掉它的 `globalDecompression`。
- * 4. **Fastify 开始读才动手,上传收完才解码**。提前接管 body,Fastify 不读它就回 415 时连接会卡死;
- *    上传中途报错,Fastify 会关连接,客户端只看到 broken pipe 而不是 400 / 413。
+ * 1. 先鉴权再解压:鉴权在 `preHandler`,晚于 body 解析;几百字节能解出 50 MB JSON,不先验 key
+ *    等于让任何人低成本卡住事件循环。明文请求的鉴权时机不变。
+ * 2. 只接受一层 coding,多层 → 415:中间层输出无上限,头里还能塞几千个 coding。
+ * 3. 解压量以路由 bodyLimit 封顶(`maxOutputLength`),越限即停。`@fastify/compress` 自带的解压在
+ *    413 之后仍会把剩余输入解到底,所以关掉 `globalDecompression`。
+ * 4. Fastify 开始读才动手,上传收完才解码:提前接管 body,Fastify 不读就回 415 时连接卡死;上传中途
+ *    报错,Fastify 关连接,客户端只看到 broken pipe 而不是 400 / 413。
  */
 
 import { finished, Readable } from 'node:stream';
@@ -77,12 +77,11 @@ export async function registerHttpCompression(
   await scope.register(fastifyCompress, {
     // 只用插件的响应压缩;请求解压见下(原因见文件头规则 3)。
     globalDecompression: false,
-    // 缓冲好的 payload 一律同步压成一个带 Content-Length 的 Buffer,与不压缩时同形。超过
-    // syncThreshold 时插件改走流式压缩,而流式 send 推迟写响应头;handler 是 async + reply.send
-    // 不 return reply,Fastify 在 resolve 时见头未写出会补一次 send(undefined) → 响应体为空。
+    // 一律同步压成带 Content-Length 的 Buffer。走流式压缩会推迟写头,而 handler 是 async +
+    // reply.send 不 return reply,Fastify resolve 时见头未写会补 send(undefined) → 响应体为空。
     syncThreshold: Number.POSITIVE_INFINITY,
-    // 同步压缩占事件循环:gzip / deflate 用 level 1(CPU 约为默认 6 的 1/8,JSON 压缩率差得不多);
-    // br 沿用插件默认 quality 4,zstd 沿用默认级别,本来就便宜。
+    // 同步压缩占事件循环:gzip / deflate 用 level 1(CPU 约为默认 6 的 1/8,压缩率差不多);
+    // br / zstd 用默认级别,本来就便宜。
     zlibOptions: { level: 1 },
   });
   scope.addHook('preParsing', createDecodeHook(apiKey));

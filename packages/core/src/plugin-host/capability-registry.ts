@@ -1,7 +1,6 @@
 /**
- * CapabilityRegistry — host registers named capabilities; plugins look them
- * up by name via ctx.getCapability(name). Names are part of the public
- * contract surface (documented in @kiro2claude/plugin-api types).
+ * Host registers named capabilities; plugins look them up via ctx.getCapability(name).
+ * Names are public contract (@kiro2claude/plugin-api types).
  */
 export class CapabilityRegistry {
   readonly #caps = new Map<string, unknown>();

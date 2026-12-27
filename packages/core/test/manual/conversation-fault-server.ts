@@ -34,8 +34,7 @@ type Run = {
 };
 const runs = new Map<string, Run>();
 const reportDir = resolve(
-  process.env.K2C_CONVERSATION_REPORT_DIR ??
-    '../../test-results/conversation-integrity-2026-09-07/server',
+  process.env.K2C_CONVERSATION_REPORT_DIR ?? '../../test-results/conversation-integrity/server',
 );
 await mkdir(reportDir, { recursive: true });
 const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
@@ -253,8 +252,8 @@ async function handle(request: FastifyRequest<{ Params: { id: string } }>, reply
       else frames = [error];
     } else if (missing) {
       // Normal replies end with the real completion marker (metadataEvent); the
-      // `text-eof` / `thinking-eof-once` faults above omit it, exactly like the
-      // one audited real response that stopped mid-generation.
+      // `text-eof` / `thinking-eof-once` faults above omit it, like a real response
+      // that stopped mid-generation.
       frames = [
         buildReasoningContentFrame(
           `THOUGHT_VALID_${missing}: step ${missing} follows observed receipts ${seen.steps.join(',')}.`,

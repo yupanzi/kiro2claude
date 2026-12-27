@@ -136,7 +136,7 @@ describe('envSchema - KIRO2CLAUDE_TOOL_DESCRIPTION_MAX_LEN', () => {
 });
 
 describe('envSchema - KIRO2CLAUDE_GPT_CONTEXT_WINDOW', () => {
-  it('defaults to 986000 (upstream denominator since 2026-12) and maps to config.gptContextWindow', () => {
+  it('defaults to 986000 (upstream denominator) and maps to config.gptContextWindow', () => {
     const result = envSchema.safeParse(MINIMAL_ENV);
     expect(result.success).toBe(true);
     if (result.success) {
@@ -440,9 +440,8 @@ describe('envToConfig', () => {
     expect(config.region).toBe('eu-central-1');
     expect(config.authRegion).toBe('us-east-1');
     expect(config.rejectUnsupportedDocuments).toBe(true);
-    // identityOverride 未在此 env 显式设置 → 默认 false(实测生效率低,见 Config 注释);
-    // 与 rejectUnsupportedDocuments=true 取交叉值,「envToConfig 把 identityOverride 误映射成
-    // KIRO2CLAUDE_REJECT_UNSUPPORTED_DOCUMENTS」会让此断言变红。
+    // identityOverride 未显式设置 → 默认 false(见 Config 注释);与 rejectUnsupportedDocuments=true
+    // 取交叉值,误映射成 KIRO2CLAUDE_REJECT_UNSUPPORTED_DOCUMENTS 会让此断言变红。
     expect(config.identityOverride).toBe(false);
     expect(config.countTokensAuthType).toBe('x-api-key');
     expect(config.loginLicense).toBe('pro');
@@ -466,9 +465,8 @@ describe('envToConfig', () => {
   });
 
   it('maps KIRO2CLAUDE_IDENTITY_OVERRIDE to Config.identityOverride (cross-checked vs rejectUnsupportedDocuments)', () => {
-    // 交叉值钉死 schema→Config 桥接没把两个 boolField 的 key 搞反:identityOverride 取 false、
-    // rejectUnsupportedDocuments 取 true。互换映射(identityOverride: env.KIRO2CLAUDE_REJECT_UNSUPPORTED_DOCUMENTS)
-    // 类型同为 boolean、能编译通过,但会让下面两条断言同时变红。
+    // 交叉值钉死 schema→Config 桥接没把两个 boolField 的 key 搞反:互换映射类型同为 boolean、
+    // 能编译通过,但会让下面两条断言同时变红。
     const parsed = envSchema.parse({
       ...MINIMAL_ENV,
       KIRO2CLAUDE_IDENTITY_OVERRIDE: 'false',
@@ -480,8 +478,8 @@ describe('envToConfig', () => {
   });
 
   it('KIRO2CLAUDE_IDENTITY_OVERRIDE=true reaches Config.identityOverride (opt-in direction)', () => {
-    // 默认已翻成 false,上面的交叉检查只走 'false':若 envToConfig 硬编码 identityOverride: false
-    // 它仍然全绿。这里反向钉住:显式开启必须真的到达 Config。
+    // 默认是 false,上面的交叉检查只走 'false':envToConfig 硬编码 identityOverride: false 也全绿。
+    // 这里反向钉住:显式开启必须真的到达 Config。
     const parsed = envSchema.parse({
       ...MINIMAL_ENV,
       KIRO2CLAUDE_IDENTITY_OVERRIDE: 'true',
@@ -496,7 +494,6 @@ describe('envToConfig', () => {
     const parsed = envSchema.parse({
       ...MINIMAL_ENV,
     }) as ParsedEnv;
-    // Plugin-owned envs must NOT be parsed by core schema (plugins read ctx.env).
     expect('KIRO2CLAUDE_DERIVED_INCLUDE_FIELD' in parsed).toBe(false);
     expect('KIRO2CLAUDE_METERING_DISABLE' in parsed).toBe(false);
     expect('KIRO2CLAUDE_COST_MULTIPLIER' in parsed).toBe(false);

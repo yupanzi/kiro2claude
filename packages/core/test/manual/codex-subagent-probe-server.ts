@@ -1,19 +1,18 @@
 /**
  * Codex multi-agent v2 (subagent) end-to-end probe: real gateway routes/encoders,
- * real Codex CLI, NO upstream account — nothing is billed.
+ * real Codex CLI, no upstream account — nothing is billed.
  *
- * Four mounts. `no-expand` is the plain gateway; the other three each simulate one
- * half of the fix, which is what isolated the root cause originally:
- *   /case/no-expand/...  untouched — now exercises the SHIPPED implementation
+ * Four mounts. `no-expand` is the plain gateway; the other three isolate which half
+ * of the namespace handling does the work:
+ *   /case/no-expand/...  untouched — exercises the shipped implementation
  *   /case/expand/...     probe flattens `collaboration` in the request only
  *   /case/ns-only/...    probe injects the outbound `namespace` field only
  *   /case/ns-restore/... probe does both
  *
- * Each mount dispatches the SAME `spawn_agent` call back to the client; the answer
- * is in the client's `function_call_output`. 2026-09-07 on Codex 0.153.4:
- * expanding alone still gave `unsupported call: spawn_agent`, while the outbound
- * `namespace` field alone created a real sub-agent — the field, not the expansion,
- * is what the client's tool router dispatches on.
+ * Each mount dispatches the same `spawn_agent` call back to the client; the answer
+ * is in the client's `function_call_output`. Expanding alone still gives
+ * `unsupported call: spawn_agent`, while the outbound `namespace` field alone creates
+ * a real sub-agent: the client's tool router dispatches on the field, not the expansion.
  *
  * Two further signals, both silent failures when broken:
  *   - the sub-thread's follow-up request carries an `agent_message` NEW_TASK
@@ -26,7 +25,7 @@
  * broken, not that the tool is unsupported.
  *
  * Requires `agents.enabled = true` in the client config (the tools/codex harness
- * default does NOT set it). Command lines: tools/codex/README.md subagent section.
+ * default does not set it). Command lines: tools/codex/README.md subagent section.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -240,10 +239,9 @@ for (const kind of cases) {
           : completedFrames(buildAssistantResponseFrame('PROBE_ROUND_TRIP_DONE'));
 
       /**
-       * The decisive end-to-end check: did the sub-thread's task body survive all
-       * the way into the UPSTREAM request? Dropping the NEW_TASK envelope is silent
-       * — the sub-thread simply starts with an empty Payload. Only the marker is
-       * recorded, never the body (log rule: no prompts / sub-task text).
+       * Did the sub-thread's task body survive into the upstream request? Dropping the
+       * NEW_TASK envelope is silent: the sub-thread starts with an empty Payload. Only the
+       * marker is recorded, never the body (log rule: no prompts / sub-task text).
        */
       const recordTaskBodyDelivery = (requestBody: string): void => {
         if (!requestBody.includes(TASK_BODY_MARKER)) return;

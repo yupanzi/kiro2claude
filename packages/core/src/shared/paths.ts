@@ -1,17 +1,10 @@
-/**
- * 与文件路径相关的共享工具。
- */
+/** 文件路径工具。 */
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/**
- * 展开路径前缀的 `~` 到 `$HOME`。
- *
- * 只处理两种形态：独立的 `~` 和 `~/` 开头的路径。不做更复杂的
- * `~user` 展开——Node 里没有现成 API，我们的所有用例都是当前用户。
- */
+/** 展开 `~` / `~/` 前缀到 `$HOME`;不处理 `~user`。 */
 export function expandTilde(p: string): string {
   if (p === '~') return os.homedir();
   if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
@@ -32,13 +25,10 @@ export interface FindUpwardsResult {
 }
 
 /**
- * 从 `from` 起逐级向上找第一个满足 `<祖先>/<target>` 存在的祖先，含 `from` 自身，
- * 到文件系统根即止。
+ * 从 `from`(含)逐级向上找第一个 `<祖先>/<target>` 存在的祖先,到文件系统根即止。
  *
- * 不能写死层数：`scripts/` `fixtures/` `node_modules/` 都固定在仓库根或镜像根，
- * 但调用模块到那个根的距离随布局变化——镜像 `/app/dist/kiro/` 是 2 级，monorepo
- * `packages/core/{src,dist}/kiro/` 是 4 级。固定 `'..','..'` 只满足一种，另一种
- * 静默失败（`auto-capture` 就这么潜伏过）。
+ * 不能写死层数:到仓库根 / 镜像根的距离随布局变(镜像 `/app/dist/kiro/` 2 级,monorepo
+ * `packages/core/{src,dist}/kiro/` 4 级),固定层数会在另一种布局静默失败。
  */
 export function findUpwards(from: string, target: string): FindUpwardsResult {
   const probed: string[] = [];

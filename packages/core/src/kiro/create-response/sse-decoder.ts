@@ -1,18 +1,17 @@
 /**
  * CreateResponse 的 SSE 响应 → 与 GAR 同形的 Kiro 事件帧。
  *
- * 对外接口与 `EventStreamDecoder` 一致(`UpstreamDecoder`),下游的 `eventFromFrame` / `StreamContext` /
- * `reduceKiroResponse` 不知道走的是哪条 API。事件映射同 KAS 0.66.168,终态与损坏语义沿用网关的红线:
+ * 接口同 `EventStreamDecoder`(`UpstreamDecoder`),下游 `eventFromFrame` / `StreamContext` /
+ * `reduceKiroResponse` 不区分 API。事件映射同 KAS,终态与损坏语义沿用网关红线:
  *
- *   - 正常收尾 `response.completed` → metadataEvent → contextUsageEvent → meteringEvent(GAR 的顺序);
- *     没有它就结束的流不产生 metadataEvent,由既有的「帧边界 EOF」规则判为未完成。
- *   - `response.incomplete`:`max_output_tokens` → `ContentLengthExceededException`(GAR 的写法,
- *     消费方据此判 `max_tokens`);其余原因按 stopReason 放进 metadataEvent。
- *   - 工具调用只在拿到完整 item(`output_item.done` 且 status 不是 incomplete,或整条响应 completed)
- *     时才发 `stop:true`——`function_call_arguments.done` 之后 item 仍可能标为 incomplete,提前放行
- *     就会把残缺调用交给客户端。
- *   - GPT / ergo 的推理 item 是「占位文本 `...` + 签名」:合成一帧发出,与 GAR 同形。签名帧是不透明的、
- *     不带签名的文本是可展示的,拆成两帧消费方就分不清。
+ *   - `response.completed` → metadataEvent → contextUsageEvent → meteringEvent(GAR 的顺序);
+ *     没有它就结束的流不产生 metadataEvent,按「帧边界 EOF」判未完成。
+ *   - `response.incomplete`:`max_output_tokens` → `ContentLengthExceededException`(消费方据此判
+ *     `max_tokens`);其余原因按 stopReason 放进 metadataEvent。
+ *   - 工具调用只在拿到完整 item(`output_item.done` 且 status 非 incomplete,或整条响应 completed)
+ *     时才发 `stop:true`:`function_call_arguments.done` 之后 item 仍可能标为 incomplete。
+ *   - GPT / ergo 的推理 item 是「占位文本 `...` + 签名」:合成一帧发出,与 GAR 同形;拆成两帧消费方
+ *     分不清哪段不透明、哪段可展示。
  *   - 读不懂的 data 行、残留半行是损坏的响应,以 error 交出,不静默跳过。
  */
 

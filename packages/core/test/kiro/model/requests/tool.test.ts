@@ -22,7 +22,7 @@ describe('ToolResult', () => {
     expect(json).toContain('"toolUseId":"tool-789"');
     expect(json).toContain('"status":"success"');
     // Like kiro-cli (KAS), success/failure rides on `status` only; `isError` is not sent
-    // (see the control experiment in the ToolResult doc comment).
+    // (see the ToolResult doc comment).
     expect(json).not.toContain('isError');
   });
 });

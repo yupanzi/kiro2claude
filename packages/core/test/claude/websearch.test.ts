@@ -1,47 +1,22 @@
 /**
- * Regression tests for `formatPageAgeUTC` — the UTC-aware date formatter
- * used by the WebSearch tool result renderer.
+ * Regression tests for `formatPageAgeUTC`, the UTC date formatter of the
+ * WebSearch tool result renderer.
  *
- * ## Background
- *
- * The WebSearch tool result renderer must format `publishedDate` (a
- * millisecond timestamp) as a human-readable string of shape
- * `"<Full Month> <day-no-leading-zero>, <year>"`, e.g. `"January 6, 2024"`.
- * This string is part of the wire format sent back to Claude clients,
- * so it must be deterministic across hosts: a request served from
- * Frankfurt and a request served from Los Angeles must produce the same
- * output for the same input timestamp.
- *
- * JavaScript's `Date.prototype.toLocaleDateString` defaults to the host
- * timezone. A naïve implementation like:
- *
- * ```ts
- * new Date(ms).toLocaleDateString('en-US', { month: 'long', ... })
- * ```
- *
- * would render the *same* timestamp differently depending on where the
- * server runs — a midnight-UTC date shows up as the previous day on any
- * US-region host. This is a silent cross-region wire-format divergence.
- *
- * `formatPageAgeUTC` fixes the bug by pinning `timeZone: 'UTC'`. These
- * tests lock that behavior by:
- *
- * 1. Asserting the output shape matches the expected `"Month D, YYYY"` form.
- * 2. Verifying the output is invariant to `process.env.TZ`. This is the
- *    most important assertion — a developer whose local clock happens to
- *    be UTC (or happens to fall on the same side of the date boundary)
- *    wouldn't catch the bug otherwise.
+ * `publishedDate` (ms timestamp) goes on the wire as
+ * `"<Full Month> <day-no-leading-zero>, <year>"`, e.g. `"January 6, 2024"`, so it
+ * must be identical on every host. `toLocaleDateString` defaults to the host
+ * timezone: a midnight-UTC date shows as the previous day on a US-region host.
+ * `formatPageAgeUTC` pins `timeZone: 'UTC'`; these tests pin the output shape and,
+ * above all, its invariance to `process.env.TZ` (a developer near UTC wouldn't
+ * notice the bug).
  */
 
 import { describe, expect, it } from 'vitest';
 import { formatPageAgeUTC } from '../../src/claude/websearch.js';
 
 /**
- * Swap out `process.env.TZ` and return a restorer. Note: changing `TZ`
- * only affects new `Date.prototype.toLocaleString` calls on platforms where
- * ICU respects the env var — this works on macOS, Linux, and node built
- * with full-icu (the default for Node ≥13). If your CI uses small-icu, add
- * a `full-icu` dependency.
+ * Swap out `process.env.TZ` and return a restorer. Needs an ICU that respects
+ * `TZ` (full-icu, Node's default); with small-icu add a `full-icu` dependency.
  */
 function withTZ<T>(tz: string, body: () => T): T {
   const prev = process.env.TZ;
@@ -108,17 +83,9 @@ describe('formatPageAgeUTC', () => {
   // The regression-critical assertions: output must NOT depend on host TZ.
   // ==========================================================================
   //
-  // These tests are what would have caught the original bug. Before the
-  // fix, the expected output was "January 6, 2024" only on developer
-  // machines in Asia/Hong_Kong (UTC+8 — the date boundary is crossed the
-  // other direction, so the UTC day still happens to match). On
-  // America/Los_Angeles (UTC-8), the unfixed code returned "January 5,
-  // 2024", a 1-day offset from the expected wire format.
-  //
-  // The `withTZ` helper uses `process.env.TZ` which takes effect on the
-  // next `Date.toLocaleDateString` call in Node (ICU re-reads `TZ`
-  // lazily). On any platform with full-icu (default for Node 13+) this
-  // works without additional setup.
+  // A local-time formatter prints "January 5, 2024" on America/Los_Angeles
+  // (UTC-8) but happens to match on Asia/Hong_Kong (UTC+8). `withTZ` works
+  // because ICU re-reads `TZ` lazily on the next call.
 
   describe('regression: output must be timezone-invariant', () => {
     const EXPECTED = 'January 6, 2024';
@@ -156,10 +123,7 @@ describe('formatPageAgeUTC', () => {
       });
     });
 
-    // Exhaustive cross-product: multiple timestamps × multiple timezones,
-    // all must produce the same output. This is the strongest regression
-    // assertion — any pairwise mismatch means the helper is leaking the
-    // host timezone into the output.
+    // Timestamps × timezones: any mismatch means the host timezone leaks into the output.
     it('test_format_page_age_output_is_constant_across_tz_matrix', () => {
       const timestamps = [
         Date.UTC(2024, 0, 1), // Jan 1, 2024 00:00 UTC

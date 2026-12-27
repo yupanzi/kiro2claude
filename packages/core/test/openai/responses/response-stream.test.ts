@@ -89,9 +89,7 @@ describe('ResponsesEventEncoder: 文本流', () => {
     expect(evs.findIndex((e) => e.type === 'response.content_part.added')).toBeLessThan(
       evs.findIndex((e) => e.type === 'response.output_text.delta'),
     );
-    // done 回填完整文本
     expect(evs.find((e) => e.type === 'response.output_text.done')?.text).toBe('pong');
-    // completed 带完整 output + usage
     const completed = evs.find((e) => e.type === 'response.completed')?.response as {
       output: { type: string; content: { text: string }[] }[];
       usage: { input_tokens: number };
@@ -180,7 +178,6 @@ describe('ResponsesEventEncoder: 工具调用', () => {
     const t = types(all);
     expect(t).toContain('response.function_call_arguments.delta');
     expect(t).toContain('response.function_call_arguments.done');
-    // 无 message item(纯工具调用)
     expect(t).not.toContain('response.content_part.added');
     const evs = parse(all);
     const added = evs.find((e) => e.type === 'response.output_item.added')?.item as {
@@ -221,7 +218,6 @@ describe('ResponsesEventEncoder: 工具调用', () => {
     );
 
     const evs = parse(all);
-    // 补了 delta "{}" 且 done/item 的 arguments 均为合法空对象
     const done = evs.find((e) => e.type === 'response.function_call_arguments.done');
     expect(done?.arguments).toBe('{}');
     const itemDone = evs.find(
@@ -264,20 +260,16 @@ describe('ResponsesEventEncoder: reasoning(thinking)', () => {
       'response.completed',
     ]);
     const evs = parse(all);
-    // added item 是 reasoning、summary 初始空
     expect(evs.find((e) => e.type === 'response.output_item.added')?.item).toMatchObject({
       type: 'reasoning',
       summary: [],
     });
-    // part.added 必须在首个 summary delta 之前
     expect(evs.findIndex((e) => e.type === 'response.reasoning_summary_part.added')).toBeLessThan(
       evs.findIndex((e) => e.type === 'response.reasoning_summary_text.delta'),
     );
-    // done 回填完整摘要
     expect(evs.find((e) => e.type === 'response.reasoning_summary_text.done')?.text).toBe(
       'Let me think.',
     );
-    // completed.output 含完整 reasoning item
     const completed = evs.find((e) => e.type === 'response.completed')?.response as {
       output: { type: string; summary: { text: string }[] }[];
     };

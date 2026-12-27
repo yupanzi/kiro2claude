@@ -1,44 +1,14 @@
 /**
- * Static guard: forbid camelCase keys in structured logger calls.
+ * Static guard: business fields in logger calls are snake_case.
  *
- * ## Motivation
+ * Log pipelines index logger fields as columns; mixing `inputTokens` and
+ * `input_tokens` makes operators query both spellings for one metric. Only
+ * framework-owned keys (pino / Fastify) stay camelCase, listed in `ALLOWED_KEYS`.
  *
- * Production log pipelines (pino → stdout → Loki/Datadog/OpenSearch) treat
- * logger fields as first-class indexed columns. Mixing `inputTokens` and
- * `input_tokens` across the codebase means operators have to query both
- * spellings to find the same metric, and rewriting dashboards whenever a
- * new file drifts. The project convention is **snake_case for every
- * business-custom field**.
- *
- * The only exceptions are framework-internal keys (pino / Fastify) that
- * were never under our control:
- *
- *   msg        — pino message key
- *   err        — pino error serializer trigger
- *   level      — pino level key
- *   time       — pino timestamp key
- *   reqId      — pino child logger convention
- *   statusCode — Fastify `reply.statusCode`
- *
- * These live in `ALLOWED_KEYS` below.
- *
- * ## What's forbidden
- *
- * Any top-level key inside a `(getLogger()|logger).(info|warn|error|debug|
- * fatal|trace)({...})` object literal whose name contains an uppercase
- * letter (i.e. any camelCase identifier) that is not in `ALLOWED_KEYS`.
- *
- * ## Implementation
- *
- * The scanner is deliberately simple: it walks each source file line by
- * line, tracks when it's inside a logger call's `{...}`, and reports any
- * `^\s*(\w+)\s*:` that matches a camelCase pattern. Brace counting is
- * done via `countBraces()` so nested objects are still scanned — that's
- * a feature, not a bug, because nested keys land in the logged JSON too.
- *
- * If a genuine need arises to log a third-party identifier that must
- * stay camelCase (e.g. an AWS SDK response field), add it to
- * `ALLOWED_KEYS` with a short rationale comment.
+ * The scanner walks lines, tracks the `{...}` of a logger call and flags
+ * camelCase keys; nested objects are scanned too, since they land in the
+ * logged JSON. A third-party key that must stay camelCase goes in
+ * `ALLOWED_KEYS` with a rationale.
  */
 
 import fs from 'node:fs';
@@ -50,10 +20,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SRC_ROOT = path.resolve(__dirname, '../../src');
 
-/**
- * Keys that are allowed to remain camelCase because they are framework-
- * owned, not business data.
- */
+/** Framework-owned keys, not business data. */
 const ALLOWED_KEYS = new Set<string>([
   'msg', // pino message
   'err', // pino error serializer trigger
@@ -63,19 +30,11 @@ const ALLOWED_KEYS = new Set<string>([
   'statusCode', // Fastify reply.statusCode
 ]);
 
-/**
- * Logger call start pattern. Matches `logger.info({`, `getLogger().warn({`, etc.
- * We don't try to be clever about string literals on the same line — the
- * codebase doesn't use string keys in logger objects.
- */
+/** Logger call start: `logger.info({`, `getLogger().warn({`, etc. String keys aren't handled. */
 const LOGGER_CALL_START =
   /(?:\bgetLogger\s*\(\s*\)|\blogger|\blog)\.(?:info|warn|error|debug|fatal|trace)\s*\(\s*\{/;
 
-/**
- * Single-line logger call pattern: `logger.info({ msg: 'x', err })`.
- * These are extracted separately because the multi-line scanner only
- * tracks brace depth across line breaks.
- */
+/** Single-line call `logger.info({ msg: 'x', err })`; multi-line tracking only spans line breaks. */
 const LOGGER_CALL_INLINE =
   /(?:\bgetLogger\s*\(\s*\)|\blogger|\blog)\.(?:info|warn|error|debug|fatal|trace)\s*\(\s*\{([^}]*)\}/g;
 
@@ -120,8 +79,7 @@ function isCamelCaseKey(key: string): boolean {
 /** Extract candidate keys from a single-line fragment like `{ foo: 1, bar: 2 }`. */
 function extractKeysFromFragment(fragment: string): string[] {
   const keys: string[] = [];
-  // Match `word:` at the start of a segment (after `{`, `,`, or line start).
-  // Accepts shorthand `{ foo,` by also matching `word,`.
+  // `word:` or shorthand `word,` at a segment start.
   const re = /(?:^|[{,])\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*[:,}]/g;
   let m = re.exec(fragment);
   while (m !== null) {
@@ -137,16 +95,13 @@ function scanFile(absolutePath: string): Violation[] {
   const relative = path.relative(SRC_ROOT, absolutePath).replaceAll(path.sep, '/');
   const violations: Violation[] = [];
 
-  // Multi-line scan: track when we're inside a logger call's object literal.
   let inLogger = false;
   let depth = 0;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
-    // Step 1: inline match first — `logger.info({ msg, err })` in a single line.
-    // We run this match independently of the multi-line state because inline
-    // calls don't affect `depth`.
+    // Step 1: single-line calls; they don't affect `depth`.
     if (!inLogger) {
       LOGGER_CALL_INLINE.lastIndex = 0;
       let m: RegExpExecArray | null = LOGGER_CALL_INLINE.exec(line);
@@ -165,21 +120,15 @@ function scanFile(absolutePath: string): Violation[] {
     if (!inLogger) {
       const startMatch = LOGGER_CALL_START.test(line);
       if (!startMatch) continue;
-      // Don't double-report: if the whole call also fits on this line
-      // the inline scan above already handled it. Check brace closure.
+      // Braces closed on this line: the inline scan already covered it.
       const { open, close } = countBraces(line);
-      // The logger call contributes one `{`; if close >= open, the inline
-      // scanner already saw everything we need.
       if (close >= open) continue;
       inLogger = true;
       depth = open - close;
       continue;
     }
 
-    // We're inside a logger object literal on a continuation line.
-    // Scan the line for top-level keys (any `word:` that looks like an
-    // object key — we're generous because nested object keys should also
-    // be snake_case anyway).
+    // Continuation line: any `word:` counts, nested keys included.
     const keyMatch = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:/);
     if (keyMatch) {
       const key = keyMatch[1];
@@ -187,7 +136,7 @@ function scanFile(absolutePath: string): Violation[] {
         violations.push({ file: relative, line: i + 1, key });
       }
     }
-    // Also catch shorthand properties `^\s*word,` inside the object.
+    // Shorthand property `word,`.
     const shorthandMatch = line.match(/^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*$/);
     if (shorthandMatch) {
       const key = shorthandMatch[1];
@@ -258,9 +207,7 @@ describe('static guard: logger field casing', () => {
   });
 
   it('detects camelcase violation in a synthetic sample', () => {
-    // Inline sanity check for the scanner itself. If someone breaks the
-    // scanner, the main guard could start silently passing. This synthetic
-    // test pins that an intentionally-bad logger call is still caught.
+    // A broken scanner would let the main guard pass silently.
     const sampleCode = [
       "import { getLogger } from '../shared/logger.js';",
       '',
@@ -272,15 +219,11 @@ describe('static guard: logger field casing', () => {
       '});',
     ].join('\n');
 
-    // Write to a temp file so scanFile() can read it like a real source file.
     const tmpDir = fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), '.tmp-log-casing-'));
     const tmpFile = path.join(tmpDir, 'sample.ts');
     try {
       fs.writeFileSync(tmpFile, sampleCode);
-      // Point SRC_ROOT resolution: we can't mutate SRC_ROOT, so we call
-      // scanFile directly with the absolute path — the violation `file`
-      // field will contain an odd relative path but the `key` assertions
-      // still work.
+      // Outside SRC_ROOT: `file` is an odd relative path; only `key` is asserted.
       const violations = scanFile(tmpFile);
       const keys = violations.map((v) => v.key).sort();
       expect(keys).toEqual(['anotherKey', 'someKey']);

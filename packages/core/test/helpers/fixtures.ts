@@ -1,19 +1,12 @@
 /**
- * In-place test fixture generators.
- *
- * Per project convention we GENERATE binary / large fixtures in code rather than
- * checking them in or hunting for sample files — it keeps the repo light and the
- * inputs deterministic. Used by the converter unit tests (Claude→Kiro content
- * handling) and the live e2e suite (real upstream).
+ * In-place test fixture generators: binary / large inputs are generated in code,
+ * not checked in, to keep the repo light and the inputs deterministic.
  */
 
 /**
- * A minimal but structurally valid PDF (~a few hundred bytes).
- *
- * Enough to stand in for "Claude Code read a PDF and handed us a document block"
- * without shipping a binary fixture. The byte offsets in the xref table are not
- * exact — real readers tolerate this for a single-page stub, and our converter
- * never parses it (a `document` block has no upstream channel and is dropped).
+ * A minimal, structurally valid PDF for a `document` block. The xref offsets are
+ * not exact; the converter never parses it (a `document` block has no upstream
+ * channel and is dropped).
  */
 export function generateMinimalPdfBytes(): Buffer {
   const pdf = [
@@ -35,11 +28,7 @@ export function generateMinimalPdfBytes(): Buffer {
   return Buffer.from(pdf, 'latin1');
 }
 
-/**
- * A large buffer of deterministic filler bytes (0x41 = 'A'), for "big file"
- * assertions — e.g. a large text file read via the Read tool that must flow
- * through the converter without truncation.
- */
+/** Deterministic filler bytes (0x41 = 'A') for "big file" assertions, e.g. no truncation. */
 export function generateLargeBuffer(sizeBytes: number): Buffer {
   return Buffer.alloc(sizeBytes, 0x41);
 }

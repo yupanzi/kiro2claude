@@ -1,11 +1,7 @@
 /**
- * Assertions and collectors over a `StreamContext` SSE event sequence.
- *
- * These read the *wire* shape (content_block_start / _delta / _stop), which is
- * what the Anthropic protocol actually constrains — block ordering and the
- * concatenation of deltas. Several suites assert the same two things (what did
- * the thinking channel say, and did its block close before the next one
- * opened), so they live here rather than being re-derived per file.
+ * Assertions and collectors over a `StreamContext` SSE event sequence. They read
+ * the wire shape (content_block_start / _delta / _stop) the Anthropic protocol
+ * constrains: block ordering and delta concatenation.
  */
 
 import { expect } from 'vitest';
@@ -47,13 +43,9 @@ export function collectTextContent(events: SseEvent[]): string {
 }
 
 /**
- * Assert a thinking block was opened, and that it was stopped before the first
- * `nextBlockType` block started.
- *
- * Anthropic clients render blocks in wire order, so a thinking block still open
- * when the next one starts is a protocol violation regardless of the payloads
- * being individually correct — which is why this checks positions rather than
- * content.
+ * Assert a thinking block was opened and stopped before the first
+ * `nextBlockType` block started. Clients render in wire order, so a thinking
+ * block still open at the next start is a violation even with correct payloads.
  */
 export function expectThinkingStoppedBefore(
   events: SseEvent[],

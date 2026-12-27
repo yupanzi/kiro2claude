@@ -1,22 +1,14 @@
 /**
  * Handlers integration tests.
  *
- * These tests pin the wire-format behavior of the Claude-compatible
- * endpoints so structural refactors cannot silently change request/response
- * semantics. They use `fastify.inject()` + a stubbed KiroProvider, following
- * the pattern from `test/kiro/usage-router.test.ts`.
- *
- * Scope: non-streaming paths only. Streaming coverage lives in
+ * Pin the wire-format behavior of the Claude-compatible endpoints so refactors
+ * cannot silently change request/response semantics, via `fastify.inject()` + a
+ * stubbed KiroProvider. Non-streaming only; streaming lives in
  * `handlers-stream.test.ts`.
  *
- * Deliberately minimal AWS Event Stream fixtures: most success-path tests
- * feed a single `assistantResponseEvent` (or metering) frame via
- * `buildAssistantResponseFrame` so the content-extraction loop yields a
- * non-empty message. An empty buffer is now treated as a *silent failure*
- * (upstream 200 with zero content frames) and surfaced as a 503
- * `overloaded_error`, NOT an empty assistant message — see the dedicated
- * test. This is sufficient to assert the Fastify wrapping, auth, validation,
- * and error mapping layers without wrestling with frame encoding.
+ * Success-path tests feed a single `assistantResponseEvent` (or metering) frame
+ * via `buildAssistantResponseFrame`; an empty buffer is a *silent failure*
+ * (503 `overloaded_error`, see the dedicated test).
  */
 
 import type { AxiosResponse } from 'axios';
@@ -44,10 +36,8 @@ const MODEL = 'claude-opus-5-5';
 
 /**
  * Build a minimal AxiosResponse matching the shape handlers.ts consumes.
- * `data` defaults to an empty Buffer so the non-stream decoder loop exits
- * immediately and yields zero content frames — which the handler now treats
- * as a silent failure (503 overloaded_error). Pass an assistantResponseEvent
- * frame (via `buildAssistantResponseFrame`) for success-path tests.
+ * `data` defaults to an empty Buffer, i.e. zero content frames → silent failure
+ * (503 overloaded_error). Pass an assistantResponseEvent frame for success paths.
  */
 function makeAxiosResponse(data: Buffer = Buffer.alloc(0)): AxiosResponse {
   return {
@@ -463,10 +453,8 @@ describe('handlers: POST /claude/v1/messages - happy path', () => {
   });
 
   it('returns 503 overloaded_error for empty-stream response (silent failure)', async () => {
-    // Empty buffer = upstream sent no content frames. Previously surfaced as a
-    // 200 with an empty content array (indistinguishable from a legitimate
-    // silent turn). Now mapped to a 503 overloaded_error so the Claude SDK
-    // retries via its normal upstream-503 path.
+    // Empty buffer = no content frames. A 200 with empty content would look like a
+    // legitimate silent turn; a 503 overloaded_error lets the Claude SDK retry.
     const provider = makeStubProvider();
     app = await buildApp(provider);
     const response = await app.inject({
@@ -520,10 +508,8 @@ describe('handlers: POST /claude/v1/messages - hook bus meta delivery', () => {
   });
 
   it('publishes undefined creditsUsed when upstream omits meteringEvent', async () => {
-    // Content-only response (no meteringEvent) — verifies creditsUsed is not
-    // synthesized. An assistantResponseEvent frame is required so the response
-    // is non-empty and the silent-failure detector does not short-circuit to
-    // 503 (which would skip the hook bus entirely).
+    // Content-only response (no meteringEvent): creditsUsed is not synthesized. The
+    // content frame keeps the silent-failure detector from short-circuiting to 503.
     let credits: number | undefined = -1;
     const provider = makeStubProvider({
       callApi: async () => makeAxiosResponse(buildAssistantResponseFrame('hi')),

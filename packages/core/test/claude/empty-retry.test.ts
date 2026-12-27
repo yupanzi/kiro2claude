@@ -1,9 +1,8 @@
 /**
  * Empty-stream bounded-retry tests (`KIRO2CLAUDE_EMPTY_STREAM_RETRIES`).
  *
- * Pins the reliability fix for upstream "200 OK + zero content frames" silent
- * failures: the gateway re-issues the SAME upstream request, pre-commit, up to
- * N times to transparently absorb *transient* empty streams. Asserts:
+ * Upstream "200 OK + zero content frames" silent failures: the gateway re-issues
+ * the same request, pre-commit, up to N times to absorb *transient* empty streams:
  *
  * - stream: empty → content within budget delivers content (no 529 to client),
  *   re-calls callApiStream, runs the usage-finish hook exactly once
@@ -259,11 +258,9 @@ describe('empty-stream retry: streaming path (app.inject)', () => {
     // isComplete、同样不会 push 它,故两路一致判空。
     // 区别于「完整的空参数 tool_use」(stop=true,合法调用),见下一条测试。
     //
-    // ★ 这是**确定性**空流:失败绑定在请求内容上,重发同一请求上游会同样地再次
-    // 截断(生产实测重试全部复现同一事件指纹,恢复率 0,每次白烧 credit)。故与
-    // max_tokens / context-window-exceeded 同列:单次尝试即定案,**不消耗重试
-    // 预算**。文案仍是确定性的「压缩会话」而非「please retry」——后者会把用户
-    // 引向那条已知无效的路。
+    // 这是确定性空流:失败绑定在请求内容上,重发会同样截断(重试恢复率 0,每次白烧
+    // credit)。故与 max_tokens / context-window-exceeded 同列:单次定案、不耗重试预算,
+    // 文案是「压缩会话」而非「please retry」。
     const provider = queueProvider({
       stream: [
         () =>
@@ -293,12 +290,10 @@ describe('empty-stream retry: streaming path (app.inject)', () => {
   });
 
   it('COMPLETE empty-input toolUse (isComplete, no args) surfaces as tool_use → 200, not retried', async () => {
-    // Regression (2026-07, captured + replayed): a no-required-args
-    // tool (browser_snapshot) is emitted by the upstream as ONE complete
-    // toolUseEvent (stop=true) with empty input. It is a legitimate call — the
-    // non-stream path returns it as a tool_use (200). The old stream `hasContent`
-    // only counted outputTokens/thinking, so the same request 503'd on stream.
-    // Must now: 200, emit a tool_use block, and NOT retry (single upstream call).
+    // A no-required-args tool (browser_snapshot) arrives as ONE complete
+    // toolUseEvent (stop=true) with empty input: a legitimate call, returned as a
+    // tool_use on both paths (200, no retry). Counting only outputTokens / thinking
+    // as content would 503 it on stream.
     const provider = queueProvider({
       stream: [
         () =>
@@ -651,16 +646,14 @@ describe('empty-stream retry: thrown upstream errors are forwarded, never retrie
       headers: { 'x-api-key': API_KEY },
       payload: STREAM_BODY,
     });
-    // Retry budget is NOT spent on a deterministic terminal (the 503-vs-200
-    // terminal shape itself is a separate pre-existing stream concern).
+    // Retry budget is not spent on a deterministic terminal.
     expect(provider.callApiStream).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('empty-stream retry: client disconnect aborts the retry loop', () => {
-  // The abort-gating is the load-bearing guard that stops the gateway burning
-  // real upstream credit for a client that has left. Each retry is a fresh
-  // upstream call, so a disconnect mid-window MUST veto the remaining budget.
+  // Each retry is a fresh upstream call that burns credit, so a client disconnect
+  // mid-window must veto the remaining budget.
 
   it('stream: a disconnect during the pre-commit window stops further upstream calls', async () => {
     let closeCb: (() => void) | undefined;

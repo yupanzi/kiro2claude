@@ -3,9 +3,8 @@
  *   - GET  /models
  *   - POST /chat/completions
  *
- * 复用 claude 链路:convertOpenAiRequest → convertRequest(全部历史/配对/
- * native reasoning 注入)→ toKiroRequest → provider。仅请求/响应的
- * 协议翻译是 OpenAI 特有。deps 与 Claude 完全同集(PostMessagesDeps)。
+ * 复用 claude 链路:convertOpenAiRequest → convertRequest → toKiroRequest → provider;只有协议
+ * 翻译是 OpenAI 特有。deps 与 Claude 同集(PostMessagesDeps)。
  */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -73,8 +72,7 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
       has_session_key: oaiReq.prompt_cache_key !== undefined,
     });
 
-    // OpenAI → Claude MessagesRequest（reasoning_effort 已在此映射成
-    // thinking/output_config，故不调 overrideThinkingFromModelName）。
+    // reasoning_effort 已在此映射成 thinking/output_config,故不调 overrideThinkingFromModelName。
     const payload = convertOpenAiRequest(oaiReq);
 
     const provider = deps.kiroProvider;
@@ -85,7 +83,6 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
         ? buildToolTextRegistry(payload.tools)
         : undefined;
 
-    // Convert to Kiro conversationState（复用现有全链路）。
     let conversionResult: ConversionResult;
     try {
       conversionResult = convertRequest(payload, {
@@ -94,7 +91,7 @@ export function createPostChatCompletions(deps: PostMessagesDeps) {
         toolDescriptionMaxLen: deps.toolDescriptionMaxLen,
         toolTextRegistry: rescueRegistry,
         // 按 OpenAI 语义当缓存分组用:多个会话共用一个 key 不互相挤缓存,还共享公共前缀
-        // (实测见 PITFALLS「会话身份映射到 kiro-cli」的缓存作用域)。
+        // (见 PITFALLS「会话身份映射到 kiro-cli」的缓存作用域)。
         session: oaiReq.prompt_cache_key ? { key: oaiReq.prompt_cache_key } : undefined,
       });
     } catch (e) {

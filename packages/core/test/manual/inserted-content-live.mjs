@@ -5,11 +5,9 @@
  * real client produces when new content arrives after the conversation has
  * started, plants a nonce in the inserted content, and checks the reply for it.
  *
- * Shapes (all observed from Claude Code 2.1.263 recordings or its source):
+ * Shapes (observed in real Claude Code recordings or its source):
  *   trailing-system      `role:"system"` message after the last user turn
- *                        (176/5923 recorded requests end this way)
  *   mid-history-system   `role:"system"` between a user and an assistant turn
- *                        (3730/5923 recorded requests)
  *   queued-user-text     user text block queued behind a tool_result in the
  *                        same user message (typing while a tool runs)
  *   interrupt-tool       ESC during a tool call: error tool_result
@@ -18,10 +16,10 @@
  *   interrupt-text       ESC during assistant text: partial assistant turn,
  *                        then "[Request interrupted by user]" + new instruction
  *   first-message-reminder  request-level `system` + first user message whose
- *                        first text block is a <system-reminder> (5916/5923)
+ *                        first text block is a <system-reminder>
  *   leading-assistant    conversation opening with an assistant greeting
  *                        (OpenAI chat UI shape; Kiro history then starts with
- *                        an assistant turn, acceptance unverified before this)
+ *                        an assistant turn)
  *
  * Usage:
  *   K2C_API_KEY=... node packages/core/test/manual/inserted-content-live.mjs

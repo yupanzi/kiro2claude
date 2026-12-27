@@ -31,13 +31,8 @@ export const MIN_MESSAGE_SIZE = PRELUDE_SIZE + 4; // 16
 /** Maximum message size limit (16 MB) */
 export const MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
 
-/**
- * A parsed message frame.
- */
 export class Frame {
-  /** Message headers */
   public readonly headers: Headers;
-  /** Message payload */
   public readonly payload: Buffer;
 
   constructor(headers: Headers, payload: Buffer) {
@@ -45,17 +40,14 @@ export class Frame {
     this.payload = payload;
   }
 
-  /** Get the :message-type header */
   messageType(): string | undefined {
     return this.headers.messageType();
   }
 
-  /** Get the :event-type header */
   eventType(): string | undefined {
     return this.headers.eventType();
   }
 
-  /** Parse payload as JSON */
   payloadAsJson<T = unknown>(): T {
     try {
       return JSON.parse(this.payload.toString('utf-8')) as T;
@@ -67,42 +59,29 @@ export class Frame {
     }
   }
 
-  /** Get payload as a UTF-8 string */
   payloadAsStr(): string {
     return this.payload.toString('utf-8');
   }
 }
 
-/**
- * Result of a successful frame parse: the frame and number of bytes consumed.
- */
 export interface FrameParseResult {
   frame: Frame;
   consumed: number;
 }
 
 /**
- * Try to parse a complete frame from the buffer.
- *
- * This is a stateless pure function. Buffer management is handled by the
- * upper-level EventStreamDecoder.
- *
- * @param buffer - Input buffer
- * @returns Parsed frame and consumed byte count, or undefined if data is incomplete
- * @throws ParseException on parse errors (CRC mismatch, invalid data, etc.)
+ * Stateless: buffering lives in EventStreamDecoder. Returns undefined if the frame is incomplete;
+ * throws ParseException on CRC mismatch or invalid data.
  */
 export function parseFrame(buffer: Buffer): FrameParseResult | undefined {
-  // Check if we have enough data for the prelude
   if (buffer.length < PRELUDE_SIZE) {
     return undefined;
   }
 
-  // Read prelude
   const totalLength = buffer.readUInt32BE(0);
   const headerLength = buffer.readUInt32BE(4);
   const preludeCrc = buffer.readUInt32BE(8);
 
-  // Validate message length range
   if (totalLength < MIN_MESSAGE_SIZE) {
     throw new ParseException({
       type: 'MessageTooSmall',
@@ -119,12 +98,10 @@ export function parseFrame(buffer: Buffer): FrameParseResult | undefined {
     });
   }
 
-  // Check if we have the full message
   if (buffer.length < totalLength) {
     return undefined;
   }
 
-  // Verify Prelude CRC
   const actualPreludeCrc = crc32(buffer.subarray(0, 8));
   if (actualPreludeCrc !== preludeCrc) {
     throw new ParseException({
@@ -134,10 +111,8 @@ export function parseFrame(buffer: Buffer): FrameParseResult | undefined {
     });
   }
 
-  // Read Message CRC (last 4 bytes)
   const messageCrc = buffer.readUInt32BE(totalLength - 4);
 
-  // Verify Message CRC (over everything except the last 4 bytes)
   const actualMessageCrc = crc32(buffer.subarray(0, totalLength - 4));
   if (actualMessageCrc !== messageCrc) {
     throw new ParseException({
@@ -147,11 +122,9 @@ export function parseFrame(buffer: Buffer): FrameParseResult | undefined {
     });
   }
 
-  // Parse headers
   const headersStart = PRELUDE_SIZE;
   const headersEnd = headersStart + headerLength;
 
-  // Validate header boundary
   if (headersEnd > totalLength - 4) {
     throw new ParseException({
       type: 'HeaderParseFailed',
@@ -161,9 +134,8 @@ export function parseFrame(buffer: Buffer): FrameParseResult | undefined {
 
   const headers = parseHeaders(buffer.subarray(headersStart, headersEnd), headerLength);
 
-  // subarray shares memory with the source buffer; the streaming decode loop
-  // consumes each Frame inside one decodeAll() iteration so the reference never
-  // outlives the buffer's natural lifetime.
+  // subarray shares memory with the source buffer; each Frame is consumed within one
+  // decodeAll() iteration, so it never outlives the buffer.
   const payloadStart = headersEnd;
   const payloadEnd = totalLength - 4;
   const payload = buffer.subarray(payloadStart, payloadEnd);

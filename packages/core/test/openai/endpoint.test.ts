@@ -171,11 +171,8 @@ describe('/openai/v1 endpoint', () => {
     expect(res.payload).toContain('data: [DONE]');
 
     const chunks = parseChunks(res.payload);
-    // 首个是 role chunk
     expect(delta(chunks[0])).toEqual({ role: 'assistant', content: '' });
-    // 有 content
     expect(chunks.some((c) => delta(c)?.content === 'pong')).toBe(true);
-    // 有 finish chunk
     expect(
       chunks.some(
         (c) => (c.choices as { finish_reason?: string }[])?.[0]?.finish_reason === 'stop',
@@ -229,10 +226,8 @@ describe('/openai/v1 endpoint', () => {
       tools: [{ type: 'function', function: { name: 'get_weather' } }],
     });
     const chunks = parseChunks(res.payload);
-    // tool_calls start chunk(带 id + name)
     const startTc = chunks.map((c) => delta(c)?.tool_calls?.[0]).find((tc) => tc?.id === 'call_0');
     expect(startTc).toMatchObject({ index: 0, function: { name: 'get_weather' } });
-    // finish_reason=tool_calls
     expect(
       chunks.some(
         (c) => (c.choices as { finish_reason?: string }[])?.[0]?.finish_reason === 'tool_calls',
@@ -285,7 +280,7 @@ describe('/openai/v1 plugin usage 扩展 + /api/openai/v1 剥离', () => {
     });
 
     // /openai/v1 = 完整 usage；/api/openai/v1 = 去泄漏镜像（preHandler 打
-    // stripPluginUsage，精确复制 index.ts:327-337）。
+    // stripPluginUsage，同 index.ts 的装配）。
     await instance.register(async (i) => registerOpenAiRoutes(i, deps), { prefix: '/openai/v1' });
     await instance.register(
       async (i) => {

@@ -1,12 +1,6 @@
 /**
- * Claude-compatible HTTP routes. Mounted at `/claude/v1` by the caller.
- *
- *   - `GET  /models`
- *   - `POST /messages`
- *   - `POST /messages/count_tokens`
- *
- * All routes require API key authentication via the `x-api-key` header
- * or `Authorization: Bearer <token>`.
+ * Claude-compatible HTTP routes (`/claude/v1`, `/api/claude/v1`), all API-key authenticated:
+ * `GET /models`, `POST /messages`, `POST /messages/count_tokens`.
  */
 
 import fastifyCors from '@fastify/cors';
@@ -44,15 +38,15 @@ export interface ClaudeRoutesDeps {
   identityOverride: boolean;
   /** 详见 `Config.rejectUnsupportedDocuments`。 */
   rejectUnsupportedDocuments: boolean;
-  /** 详见 `Config.toolDescriptionMaxLen`。tool description 截断上限(code points)。 */
+  /** 详见 `Config.toolDescriptionMaxLen`。 */
   toolDescriptionMaxLen: number;
-  /** 详见 `Config.abortUpstreamOnDisconnect`。断连时主动 abort 上游(省 credit)。 */
+  /** 详见 `Config.abortUpstreamOnDisconnect`。 */
   abortUpstreamOnDisconnect: boolean;
-  /** 详见 `Config.emptyStreamRetries`。空流有界重试次数。 */
+  /** 详见 `Config.emptyStreamRetries`。 */
   emptyStreamRetries: number;
-  /** 详见 `Config.captureEmptyDir`。诊断用空流抓包目录,留空则不抓。 */
+  /** 详见 `Config.captureEmptyDir`。 */
   captureEmptyDir?: string;
-  /** 详见 `Config.toolCallTextRescue`。泄漏工具调用文本救援 + 历史去污染。 */
+  /** 详见 `Config.toolCallTextRescue`。 */
   toolCallTextRescue: boolean;
   /** Plugin hook bus — passed to handlers for usage wire format shaping. */
   hookBus: HookBus;
@@ -67,8 +61,7 @@ export async function registerClaudeRoutes(
 
   fastify.addHook('preHandler', createApiKeyAuthHook(deps.apiKey));
 
-  // `ClaudeRoutesDeps` is a structural supertype of `PostMessagesDeps` — the
-  // extra `apiKey` field is harmless since interfaces aren't strict.
+  // `ClaudeRoutesDeps` structurally extends `PostMessagesDeps` (extra `apiKey` is harmless).
   const postMessagesHandler = createPostMessages(deps);
 
   fastify.get('/models', getModels);

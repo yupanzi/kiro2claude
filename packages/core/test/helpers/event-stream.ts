@@ -79,11 +79,9 @@ export function buildMetadataFrame(stopReason: string | undefined = 'END_TURN'):
 }
 
 /**
- * Mark a scripted reply as a *finished* one: the given frames + the metadataEvent
- * tail. The gateway treats a clean EOF without that tail as an unfinished response
- * (`max_tokens` / Responses `incomplete`) and real CLIs then reconnect, so a bare
- * frame array models a mid-response EOF, never a completed reply. Every manual
- * server / fixture that means "normal completion" goes through here.
+ * Mark a scripted reply as *finished*: the given frames + the metadataEvent tail.
+ * A clean EOF without the tail is an unfinished response (`max_tokens` / Responses
+ * `incomplete`), so every fixture meaning "normal completion" goes through here.
  */
 export function completedFrames(...frames: Buffer[]): Buffer[] {
   return [...frames, buildMetadataFrame()];
@@ -98,25 +96,19 @@ export function buildAssistantResponseFrame(content: string): Buffer {
 }
 
 /**
- * Build the `[assistantResponseEvent, meteringEvent]` frame pair used by tests
- * that need a non-empty response carrying metering: the content frame keeps the
- * response non-empty (so the silent-failure detector does not fire) while the
- * metering frame exercises the usage/credits path.
+ * A completed non-empty reply plus a meteringEvent: the content keeps the
+ * silent-failure detector quiet, the metering exercises the usage/credits path.
  */
 export function framesWithMetering(metering: KiroMeteringData, content = 'hi'): Buffer[] {
   return [...completedFrames(buildAssistantResponseFrame(content)), buildMeteringFrame(metering)];
 }
 
 /**
- * Build a ToolUse frame. `stop` maps to `isComplete` (base.ts). Two distinct
- * shapes:
+ * Build a ToolUse frame. `stop` maps to `isComplete` (base.ts):
  *   - `input: ''` + `stop: false` (defaults) = a *truncated* shell frame: the
- *     model announced a tool_use but the complete frame never arrived. No token
- *     output and isComplete=false → both paths treat it as empty (retry → 503).
- *   - `input: ''` + `stop: true` = a *complete* no-argument tool call (e.g.
- *     `browser_snapshot`, all params optional → input `{}`). Real content: the
- *     non-stream path surfaces it as a tool_use, and the stream path must too
- *     (otherwise stream 503 vs non-stream 200).
+ *     complete frame never arrived → both paths treat it as empty (retry → 503).
+ *   - `input: ''` + `stop: true` = a *complete* no-argument call (e.g.
+ *     `browser_snapshot` → input `{}`): real content on both paths.
  */
 export function buildToolUseFrame(
   name: string,
@@ -141,11 +133,9 @@ export function buildReasoningContentFrame(text: string, signature?: string): Bu
 }
 
 /**
- * Build a redacted reasoning frame: same `reasoningContentEvent` event-type but
- * the payload is `{ redactedContent }` only (no text/signature) — the reasoning
- * union's encrypted branch, with nothing surfaceable. It must never open a
- * thinking block; for GPT / ergo it only travels back to the client inside a
- * reasoning envelope.
+ * Build a redacted reasoning frame: `reasoningContentEvent` with only
+ * `{ redactedContent }`. Never opens a thinking block; for GPT / ergo it only
+ * reaches the client inside a reasoning envelope.
  */
 export function buildRedactedReasoningFrame(redactedContent = 'LktUUn5+ZW5j'): Buffer {
   return encodeEventStreamFrame(
@@ -157,9 +147,8 @@ export function buildRedactedReasoningFrame(redactedContent = 'LktUUn5+ZW5j'): B
 /**
  * Build a ContextUsage frame. `percentage >= 100` makes the handler resolve a
  * window-exceeded terminal (stop_reason `model_context_window_exceeded`); see
- * `resolveContextUsage` in converter.ts. A ContextUsage frame carries NO content,
- * so on its own it decodes to an empty-but-terminal response — used to assert
- * that the empty-stream retry correctly EXCLUDES this deterministic terminal.
+ * `resolveContextUsage` in converter.ts. It carries no content: alone it is an
+ * empty-but-deterministic terminal the empty-stream retry must exclude.
  */
 export function buildContextUsageFrame(percentage: number): Buffer {
   return encodeEventStreamFrame(
@@ -203,10 +192,8 @@ export interface SseEvent {
 }
 
 /**
- * Parse an SSE response body into `{event, data}` tuples. Tolerates both
- * `\n\n` and `\r\n\r\n` block separators. Skips malformed blocks rather
- * than throwing, because a single bad chunk shouldn't tank the whole
- * assertion chain.
+ * Parse an SSE response body into `{event, data}` tuples. Accepts `\n\n` and
+ * `\r\n\r\n` separators; skips malformed blocks instead of throwing.
  */
 export function parseSseEvents(body: string): SseEvent[] {
   const blocks = body.split(/\r?\n\r?\n/).filter((b) => b.trim().length > 0);

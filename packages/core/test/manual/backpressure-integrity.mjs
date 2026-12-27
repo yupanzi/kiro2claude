@@ -2,17 +2,11 @@
 /**
  * 慢客户端背压下的完整性检测（手工，打真实上游，会计费）。
  *
- * 专打踩坑「write 背压不是断连」那条红线：`stream.write()` 返回 false 意味着
- * 缓冲超过 highWaterMark、应等 'drain'，socket 是健康的。误判成断连会停读循环、
- * **丢掉终结段 message_stop**，而且因为缓冲要靠**大量字节**才填满，这个 bug
- * 专咬最长最贵的响应——常规快客户端的测试永远碰不到它。
+ * 守踩坑「write 背压不是断连」：`write()` 返回 false 只该等 'drain'。误判成断连会丢掉
+ * 终结段 message_stop；缓冲要大量字节才填满，所以只咬最长的响应，快客户端测不到。
  *
- * 做法：用原始 http.request 连上去，立刻 `pause()`，之后每 `TICK` 毫秒只
- * `read(CHUNK)` 一小口。服务端写入速度远超读取速度，内核缓冲写满后 write()
- * 必然返回 false，网关被迫走 awaitDrain 路径。
- *
- * 检查点用的是 `_harness.mjs` 的**完整**协议不变量集（而不是只看末事件）——
- * 背压路径下 block 配对、序号连续性同样可能被破坏，缩水的检查集发现不了。
+ * 做法：原始 http.request 连上后立刻 `pause()`，每 `TICK` 毫秒只 `read(CHUNK)` 一小口，
+ * 逼网关走 awaitDrain。检查用 `_harness.mjs` 的完整协议不变量集。
  *
  * 用法：K2C_KEY=... node backpressure-integrity.mjs
  */
@@ -46,8 +40,7 @@ const CHUNK = 512; // bytes per read — 远慢于服务端写入
 const { record, finish } = reporter();
 
 /**
- * 发请求后**故意慢读**：每 TICK 毫秒只 `read(CHUNK)` 一小口，让写缓冲持续满着。
- * ⚠ 刻意**不**一次抽干——抽干就没有背压，脚本也就没意义了。别改成 while 循环。
+ * 发请求后故意慢读，让写缓冲持续满着。别改成一次抽干的 while 循环：抽干就没有背压。
  */
 function slowRead(path, headers, body) {
   const { host, port } = baseHostPort();

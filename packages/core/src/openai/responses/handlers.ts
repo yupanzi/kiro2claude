@@ -35,11 +35,11 @@ import type { ResponsesRequest } from './types.js';
 /**
  * Codex 线程 → kiro-cli 会话(形态见 `resolveConversationIdentity`)。
  *
- * Codex 的 subagent 与父线程共用 `prompt_cache_key`(根 session id),线程身份只在 `thread-id`
- * 头里:根线程的 `thread-id` 等于 key,子线程各有自己的(0.156.1 实测)。KAS 的 subagent 是
- * 独立会话——自己的 conversationId、`rootConversationId` 指向父会话、顶层 `agentMode` 换成子
- * agent 的——所以 `thread-id` 与 key 不同的请求按 subagent 会话映射。根线程只看 key,与 Chat 端点派生出同一个 id。没有 key 时不单凭
- * `thread-id` 认会话:那是 Codex 私有头,不是协议里的会话声明。
+ * Codex 的 subagent 与父线程共用 `prompt_cache_key`(根 session id),线程身份只在 `thread-id` 头里:
+ * 根线程的 `thread-id` 等于 key,子线程各有自己的。KAS 的 subagent 是独立会话(自己的 conversationId、
+ * `rootConversationId` 指向父会话、顶层 `agentMode` 换成子 agent 的),所以 `thread-id` 与 key 不同的
+ * 请求按 subagent 会话映射。根线程只看 key,与 Chat 端点派生出同一个 id。没有 key 时不单凭 `thread-id`
+ * 认会话:那是 Codex 私有头,不是协议里的会话声明。
  */
 export function responsesSession(
   promptCacheKey: unknown,
@@ -70,10 +70,9 @@ export function createPostResponses(deps: PostMessagesDeps) {
     const stream = oaiReq.stream ?? false;
     const session = responsesSession(oaiReq.prompt_cache_key, request.headers['thread-id']);
 
-    // 这行是本请求的**唯一**日志(日志红线「每请求只打一行」),故转换必须在它之前完成:
-    // tool_count 要记**转换后**的数量——code mode 下顶层 tools 不存在(工具在 input 的
-    // additional_tools 里),读顶层会把这类请求恒记成 0,而「工具全丢」只在这个字段上可见。
-    // 转换抛错时也不能把这行吞掉(那正是最需要它的时候),故兜住异常补记再抛。
+    // 这行是本请求唯一的日志(「每请求只打一行」),所以转换在它之前完成:tool_count 记转换后的
+    // 数量(code mode 下顶层 tools 不存在,读顶层恒记 0,而「工具全丢」只在这个字段可见)。
+    // 转换抛错时也补记这行再抛。
     let payload: MessagesRequest;
     let codec: ResponsesToolCodec;
     let reasoningReplay: ReasoningReplay;

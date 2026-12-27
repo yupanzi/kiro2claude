@@ -1,26 +1,20 @@
 /**
  * Live end-to-end tests.
  *
- * Unlike the rest of `test/**` these tests do NOT mock the upstream —
- * they construct a real `KiroProvider` against the kiro-cli SQLite
- * credentials pointed at by `KIRO2CLAUDE_SQLITE_DB_PATH` and call the real
- * Kiro (AWS CodeWhisperer) backend. Every passing run consumes actual
- * token quota on the upstream account.
+ * Unlike the rest of `test/**` these do NOT mock the upstream: a real
+ * `KiroProvider` uses the kiro-cli SQLite credentials at
+ * `KIRO2CLAUDE_SQLITE_DB_PATH` and calls the real backend, consuming quota.
  *
- * Isolation: `vitest.config.ts` excludes `test/e2e/**` from the default
- * `pnpm test` / pre-commit pipeline. Run explicitly with:
+ * `vitest.config.ts` excludes `test/e2e/**` from `pnpm test` / pre-commit. Run with:
  *
  *   KIRO2CLAUDE_API_KEY=sk-local-test \
  *   KIRO2CLAUDE_SQLITE_DB_PATH="$HOME/Library/Application Support/kiro-cli/data.sqlite3" \
  *   pnpm test:e2e
  *
- * If either env var is missing, the suite skips cleanly (describe.skipIf).
+ * Without either env var the suite skips (describe.skipIf).
  *
- * Assertion style: "structure + keyword presence". Structural properties
- * (status codes, block types, usage fields) are asserted strictly;
- * model-generated text is only matched against loose keyword patterns
- * so that upstream price fluctuation or paraphrasing doesn't make the
- * suite flake.
+ * Structure (status codes, block types, usage fields) is asserted strictly;
+ * model text only against loose keyword patterns, so paraphrasing doesn't flake.
  */
 
 import fs from 'node:fs';
@@ -47,8 +41,7 @@ import { routeDeps } from '../helpers/route-deps.js';
 
 const HAS_ENV = Boolean(process.env.KIRO2CLAUDE_API_KEY && process.env.KIRO2CLAUDE_SQLITE_DB_PATH);
 
-// Default vitest timeout is 5s — real upstream vision/websearch calls
-// routinely take 10s+. Bump generously per test.
+// vitest's 5s default is too short: real vision / websearch calls take 10s+.
 const LIVE_TIMEOUT_MS = 90_000;
 
 // 真打上游的默认测试模型(AGENTS.md「测试」);逐模型能力用例自己写死型号。
@@ -105,8 +98,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       authType: config.countTokensAuthType,
     });
 
-    // Mirrors src/index.ts:115-171 — same Fastify options, same register
-    // order, same prefixes. Only difference: no listen() (inject-only).
+    // Mirrors src/index.ts (Fastify options, register order, prefixes); inject-only.
     app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
 
     await app.register(registerHealthRoutes);
@@ -211,9 +203,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       };
       expect(body.stop_reason).toBe('end_turn');
       expect(firstTextAfterThinking(body.content)).toMatch(/2/);
-      // kiro-cli disguise system prompt injected by converter => total input > 1000 tokens.
-      // OFF 模式（默认）反演覆盖把 `input_tokens` 当成 uncached only，cache 命中时
-      // 可能为 0；总 input 必须包含 cache_* 三项之和(见 plugin-derived README)。
+      // The input baseline beyond the client payload keeps total input > 1000 tokens.
+      // OFF 模式（默认）下 `input_tokens` 只算 uncached，cache 命中时可能为 0；
+      // 总 input 取三项之和(见 plugin-derived README)。
       const totalInput =
         body.usage.input_tokens +
         (body.usage.cache_creation_input_tokens ?? 0) +
@@ -227,11 +219,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 3b. Identity question — with KIRO2CLAUDE_IDENTITY_OVERRIDE on, the model
   //     should self-identify as Claude/Anthropic and not leak the upstream
-  //     backend (Kiro / Amazon Q / CodeWhisperer). The directive is off by
-  //     default and holds only sometimes even when on (see
-  //     IDENTITY_OVERRIDE_DIRECTIVE in claude/converter.ts), so the identity
-  //     assertions run only when the flag is set; the request itself must
-  //     always succeed. The unit tests only prove the directive is injected.
+  //     backend. The directive is off by default and holds only sometimes
+  //     (IDENTITY_OVERRIDE_DIRECTIVE in claude/converter.ts), so identity is
+  //     asserted only when the flag is set; the request must always succeed.
   // --------------------------------------------------------------------------
   it(
     '3b. POST /claude/v1/messages identity question: self-IDs as Claude when override is on',
@@ -301,12 +291,10 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   it(
     '3d. POST /claude/v1/messages empty system (array + string): converts; identity gated on flag',
     async () => {
-      // Empty client system in BOTH wire forms. preprocessSystem normalizes
-      // [] → undefined (treated as "no system") and "" → [{text:""}]; either way
-      // buildSystemPrefix sees empty system text and still emits the identity
-      // directive when the flag is on (folded into the first user message by
-      // foldSystemIntoFirstUserMessage), so identity is asserted under the same
-      // gate as 3b. Two sequential real upstream calls → double the per-test timeout.
+      // Empty client system in both wire forms: preprocessSystem maps [] → undefined
+      // and "" → [{text:""}]; either way buildSystemPrefix still emits the identity
+      // directive when the flag is on, so identity follows the 3b gate.
+      // Two sequential upstream calls → double timeout.
       for (const system of [[], ''] as unknown[]) {
         const res = await app.inject({
           method: 'POST',
@@ -341,15 +329,11 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   it(
     '3e. POST /claude/v1/messages empty user content (string + array): handled; error bodies never leak',
     async () => {
-      // Degenerate empty content passes through the converter as an empty string
-      // (processMessageContent never throws on "" or []), so it cannot itself
-      // crash the gateway. It is, however, exactly the input that can elicit a
-      // deterministic upstream empty stream (踩坑「空流有界重试」). The response
-      // must stay *handled* — 200 (answered), 400 (upstream rejected empty), or
-      // 503 (bounded-retry exhausted) — and never leak the backend identity in
-      // ANY body shape (model content OR a neutralized error). A raw 500 here
-      // would signal an unrelated converter/handler regression.
-      // Two sequential real upstream calls → double the per-test timeout.
+      // Empty content converts to an empty string (processMessageContent never
+      // throws on "" or []) but can elicit a deterministic upstream empty stream
+      // (踩坑「空流有界重试」). The response must stay handled — 200, 400 (upstream
+      // rejected empty) or 503 (bounded retry exhausted); a raw 500 means a
+      // converter / handler regression. Two sequential upstream calls → double timeout.
       for (const content of ['', []] as unknown[]) {
         const res = await app.inject({
           method: 'POST',
@@ -411,10 +395,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 5. WebSearch MCP bypass — exercises websearch.ts shortcut path
   //
-  //    A single `web_search` tool with a dated hosted type triggers
-  //    the shortcut that bypasses the converter and issues an MCP call.
-  //    Query: live BTC/USD price. Assertion is against structure + price
-  //    digit pattern, never against an exact price (too volatile).
+  //    A single `web_search` tool with a dated hosted type bypasses the
+  //    converter and issues an MCP call. Query: live BTC/USD price; asserts
+  //    structure + a price digit pattern, never an exact price.
   // --------------------------------------------------------------------------
   it(
     '5. POST /claude/v1/messages web_search returns results with price pattern (BTC)',
@@ -473,9 +456,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
         expect(String(r.title).length).toBeGreaterThan(0);
       }
 
-      // Assistant-side summary text (after the tool result) must contain
-      // a "$<digits>" pattern — loose enough to survive price swings, strict
-      // enough to prove the model actually summarized the search results.
+      // A "$<digits>" summary survives price swings yet proves the results were used.
       const finalText = joinTextDeltas(events);
       expect(finalText).toMatch(/\$\d/);
     },
@@ -483,11 +464,10 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   );
 
   // --------------------------------------------------------------------------
-  // 6. Vision multimodal — embeds the Anthropic favicon (48×48 PNG of the
-  //    "AI" letter logo) and asks the model to describe it. Verifies:
+  // 6. Vision multimodal — the Anthropic favicon (48×48 PNG, "AI" letter logo):
   //      a) the image payload survives converter.ts → upstream
-  //      b) upstream vision actually processes it (input_tokens > baseline)
-  //      c) returned text contains at least one of the obvious keywords
+  //      b) upstream vision processes it (input_tokens > baseline)
+  //      c) the description contains one of the obvious keywords
   // --------------------------------------------------------------------------
   it(
     '6. POST /claude/v1/messages with image recognizes Anthropic "AI" logo',
@@ -535,7 +515,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       };
       const text = firstTextAfterThinking(body.content);
       // Image tokenization adds ~400+ tokens on top of the ~1500 baseline.
-      // 反演 OFF 模式下 input_tokens 是 uncached only，必须把 cache_* 加回算总数。
+      // 反演 OFF 模式下 input_tokens 只算 uncached，总数要加回 cache_*。
       const totalInput =
         body.usage.input_tokens +
         (body.usage.cache_creation_input_tokens ?? 0) +
@@ -543,9 +523,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(totalInput).toBeGreaterThan(1500);
       expect(body.usage.output_tokens).toBeGreaterThan(0);
       expect(text.length).toBeGreaterThan(0);
-      // Loose keyword presence — any ONE of these proves the model
-      // actually saw the image. Observed hits in manual runs: "A",
-      // "I", "字母", "Anthropic", "logo".
+      // Any one keyword proves the model saw the image.
       expect(text).toMatch(/A|I|logo|anthropic|letter/i);
     },
     LIVE_TIMEOUT_MS,
@@ -554,11 +532,8 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 7. count_tokens — local estimator only, never hits upstream
   //
-  //    Note: the count returned here is much smaller than the real
-  //    `usage.input_tokens` in test #3, because count_tokens intentionally
-  //    only counts the client-visible payload — not the ~1500 tokens of
-  //    disguise prompt injected by converter.ts at call time. This is a
-  //    feature, not a bug.
+  //    Much smaller than `usage.input_tokens` in test #3: it only counts the
+  //    client-visible payload, not the ~1500-token baseline.
   // --------------------------------------------------------------------------
   it('7. POST /claude/v1/messages/count_tokens returns a local estimate', async () => {
     const res = await app.inject({
@@ -580,16 +555,11 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 8. Custom tool use — non-stream round trip (tool_use -> tool_result)
   //
-  //    Validates the full converter pairing pipeline: round 1 must return
-  //    a tool_use block with stop_reason=tool_use, round 2 replays the
-  //    assistant response + a tool_result and must receive a final text
-  //    answer with stop_reason=end_turn. This exercises `validateToolPairing`
-  //    since the second request contains a historical assistant message whose
-  //    tool_use id MUST be matched by our synthetic tool_result — leave it
-  //    unmatched and `synthesizeMissingToolResults` steps in with a canned
-  //    isError result, so the round trip would still pass while testing
-  //    nothing about real pairing — the fixture's id match is what makes this
-  //    test meaningful.
+  //    Round 1 returns a tool_use (stop_reason=tool_use); round 2 replays it
+  //    with a tool_result and gets a final text (end_turn), exercising
+  //    `validateToolPairing`. The tool_result id must match: unmatched,
+  //    `synthesizeMissingToolResults` fills in an isError result and the round
+  //    trip passes while testing nothing.
   // --------------------------------------------------------------------------
   it(
     '8. POST /claude/v1/messages custom tool round trip (tool_use -> tool_result -> final text)',
@@ -706,14 +676,12 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 9. Custom tool use — streaming SSE
   //
-  //    Verifies that stream.ts emits the tool_use event chain correctly:
+  //    stream.ts must emit the tool_use event chain:
   //      a) content_block_start with content_block.type="tool_use"
   //      b) content_block_delta with delta.type="input_json_delta"
   //      c) message_delta with delta.stop_reason="tool_use"
-  //    Also concatenates every partial_json fragment and asserts the
-  //    concatenation parses as valid JSON — this catches regressions where
-  //    input_json_delta fragments get duplicated or reordered (a real bug we
-  //    hit once when the frame decoder was racing).
+  //    The concatenated partial_json must parse, catching duplicated or
+  //    reordered input_json_delta fragments.
   // --------------------------------------------------------------------------
   it(
     '9. POST /claude/v1/messages stream=true tool_use yields input_json_delta sequence',
@@ -754,7 +722,6 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(res.statusCode).toBe(200);
       const events = parseSseEvents(res.body);
 
-      // Structural assertions on the SSE event chain
       const toolUseStart = events.find(
         (e) =>
           e.event === 'content_block_start' &&
@@ -789,7 +756,6 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(String(parsedInput.expression)).toMatch(/123/);
       expect(String(parsedInput.expression)).toMatch(/456/);
 
-      // message_delta must land with stop_reason=tool_use
       const messageDelta = events.find((e) => e.event === 'message_delta');
       expect(messageDelta).toBeDefined();
       const stopReason = (messageDelta?.data as { delta?: { stop_reason?: string } }).delta
@@ -802,11 +768,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 10. Task subagent tool — single dispatch
   //
-  //     Mirrors the "Task" tool Claude Code exposes to models for subagent
-  //     dispatch. To kiro2claude this is just a plain tool schema — there is
-  //     no special path — but it's worth asserting the shape end-to-end
-  //     because Claude Code uses this exact schema in production and any
-  //     regression here breaks real agent workflows.
+  //     Claude Code's "Task" tool for subagent dispatch. A plain tool schema to
+  //     the gateway (no special path), asserted end-to-end because real agent
+  //     workflows depend on it.
   // --------------------------------------------------------------------------
   it(
     '10. POST /claude/v1/messages Task tool dispatches a single subagent',
@@ -888,14 +852,12 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 11. Task subagent tool — parallel multi-dispatch
   //
-  //     The same Task tool is now asked to split an obviously-independent
-  //     workload across two subagents in one response. Asserts:
-  //       a) The response contains >= 2 tool_use blocks with name=Task
-  //       b) Each block has a distinct id (converter must not collapse them)
-  //       c) At least one subagent_type reflects the explicit prompt routing
-  //     This is the "multi-agent in one response" path that the non-stream
-  //     handler (non-stream-handler.ts:112-148) accumulates through its
-  //     `toolUses.push(...)` loop.
+  //     The Task tool splits an independent workload across two subagents in
+  //     one response:
+  //       a) >= 2 tool_use blocks with name=Task
+  //       b) each with a distinct id (converter must not collapse them)
+  //       c) at least one subagent_type reflects the explicit prompt routing
+  //     The non-stream handler accumulates them in its `toolUses.push(...)` loop.
   // --------------------------------------------------------------------------
   it(
     '11. POST /claude/v1/messages Task tool dispatches multiple subagents in parallel',
@@ -955,9 +917,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       const taskBlocks = body.content.filter(
         (b) => b.type === 'tool_use' && (b as { name?: string }).name === 'Task',
       ) as Array<{ id?: string; input?: Record<string, unknown> }>;
-      // Expect at least two parallel Task calls. If the model degrades to a
-      // single call, tighten this assertion only after verifying it isn't a
-      // model-behavior flake.
+      // At least two parallel Task calls; on a single call, rule out a model flake first.
       expect(taskBlocks.length).toBeGreaterThanOrEqual(2);
 
       // Each block has a distinct id and a valid input shape
@@ -973,10 +933,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
         expect(typeof block.input?.subagent_type).toBe('string');
       }
 
-      // The prompt explicitly requests Explore + code-reviewer. Require at
-      // least one of each — if the model really routed the workload, both
-      // keywords should land. Loose regex so capitalization/wording drifts
-      // don't flake the suite.
+      // The prompt requests Explore + code-reviewer; loose regex for wording drift.
       const subagentTypes = taskBlocks.map((b) => String(b.input?.subagent_type ?? ''));
       const hasExplore = subagentTypes.some((t) => /explore/i.test(t));
       const hasReviewer = subagentTypes.some((t) => /review/i.test(t));
@@ -989,16 +946,11 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 12. Long tool name — shortenToolName round trip
   //
-  //     Kiro's upstream caps tool names at 63 chars, so converter uses
-  //     `mapToolName` / `shortenToolName` (src/claude/converter/tool-name-map.ts)
-  //     to truncate over-long names into "<prefix>_<8-char sha256>" form and
-  //     stash the mapping. The stream and non-stream handlers then reverse
-  //     the mapping (stream.ts:641 / non-stream-handler.ts:138) so the
-  //     client sees the ORIGINAL long name in `tool_use.name`.
-  //
-  //     This test sends an 80+ char tool name and asserts the returned
-  //     `tool_use.name` is exactly the long original — any regression in the
-  //     restore step would silently break clients that supply long names.
+  //     The upstream caps tool names at 63 chars, so `mapToolName` /
+  //     `shortenToolName` (src/claude/converter/tool-name-map.ts) shorten long
+  //     names to "<prefix>_<8-char sha256>" and the stream / non-stream handlers
+  //     restore the original in `tool_use.name`. A broken restore silently
+  //     breaks clients with long names.
   // --------------------------------------------------------------------------
   it(
     '12. POST /claude/v1/messages preserves >63-char tool names end-to-end',
@@ -1054,10 +1006,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
         | undefined;
       expect(toolBlock).toBeDefined();
 
-      // THE key assertion: the long name survives the
-      // shorten→upstream→restore round trip. If converter or the stream
-      // handler fails to restore, this would return the shortened
-      // "<prefix>_<hash>" form, which has length 63 and an "_<hex>" suffix.
+      // A failed restore returns the 63-char "<prefix>_<hash>" form.
       expect(toolBlock?.name).toBe(longName);
       expect(String(toolBlock?.name).length).toBeGreaterThan(63);
 
@@ -1071,23 +1020,14 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 13. Long chain — multi-turn Read/Write/Edit file operation
   //
-  //     Drives the Claude Code style Read / Write / Edit tools as an agent
-  //     loop until end_turn, bounded by MAX_TURNS (tool simulation: see the
-  //     inline comment).
-  //
-  //     Purpose:
-  //       - Exercise Write/Edit tool round-trips across a multi-turn history.
-  //         Any upstream rejection of the forwarded tool schemas would surface
-  //         as a non-200 here.
-  //       - Exercise tool_use / tool_result pairing across >2 historical
-  //         exchanges (validateToolPairing in converter.ts).
-  //       - Exercise the placeholder-tool path (createPlaceholderTool in
-  //         converter.ts) — in later turns the history references tool names
-  //         that may or may not still be in req.tools; converter must
-  //         backfill missing ones from history.
-  //
-  //     Timing: typically 3-6 sequential upstream requests of a few seconds
-  //     each; stays under LIVE_TIMEOUT_MS (90s).
+  //     Drives Claude Code style Read / Write / Edit tools as an agent loop
+  //     until end_turn, bounded by MAX_TURNS. Exercises:
+  //       - Write / Edit round-trips across a multi-turn history (an upstream
+  //         rejection of the forwarded schemas surfaces as non-200)
+  //       - tool_use / tool_result pairing across >2 exchanges (validateToolPairing)
+  //       - placeholder tools (createPlaceholderTool): history may name tools no
+  //         longer in req.tools, which the converter backfills
+  //     Typically 3-6 sequential requests; stays under LIVE_TIMEOUT_MS.
   // --------------------------------------------------------------------------
   it(
     '13. POST /claude/v1/messages multi-turn Read/Edit file operation chain (long-chain)',
@@ -1270,7 +1210,6 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(textIdx).toBeGreaterThanOrEqual(0);
       expect(thinkingIdx).toBeLessThan(textIdx);
 
-      // Content integrity
       const thinkingContent = body.content[thinkingIdx]?.thinking ?? '';
       const textContent = body.content[textIdx]?.text ?? '';
       expect(thinkingContent.length).toBeGreaterThan(0);
@@ -1285,13 +1224,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 15. Extended thinking + streaming + tool_use
   //
-  //     The model must produce a thinking block AND then pivot to a tool_use:
-  //     `processToolUse` closes the open thinking block before emitting the
-  //     tool_use block (the Claude API requires thinking blocks before any
-  //     tool_use block in content[]).
-  //
-  //     Asserts both the structural event sequence (thinking start/delta/stop
-  //     → tool_use start/delta/stop) AND their order in the flat SSE stream.
+  //     A thinking block, then a tool_use: `processToolUse` closes the open
+  //     thinking block first (the Claude API requires thinking before any
+  //     tool_use in content[]). Asserts the event sequence and its order.
   // --------------------------------------------------------------------------
   it(
     '15. POST /claude/v1/messages thinking + stream + tool_use event chain',
@@ -1361,7 +1296,6 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(cb?.name).toBe('calculator');
       expect(typeof cb?.id).toBe('string');
 
-      // message_delta stop_reason = tool_use
       const messageDelta = events.find((e) => e.event === 'message_delta');
       expect(messageDelta).toBeDefined();
       const stopReason = (messageDelta?.data as { delta?: { stop_reason?: string } }).delta
@@ -1374,26 +1308,21 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 16. Claude Code realistic request shape
   //
-  //     Mirrors what the Claude Code CLI actually sends: a system array with
-  //     3 text blocks, 15+ tools with Claude Code's real tool names, a JSON
-  //     metadata.user_id containing session_id, and max_tokens=16384.
-  //
-  //     Exercises simultaneously:
+  //     Claude Code's request shape: a 3-block system array, 15+ tools with its
+  //     real tool names, a JSON metadata.user_id with session_id, max_tokens=16384.
+  //     Exercises:
   //       - buildSystemPrefix — 3 text blocks join (+ identity directive when
   //         the flag is on), folded into the first user message
-  //       - extractSessionId JSON branch (converter.ts:186)
+  //       - extractSessionId JSON branch
   //       - convertTools over a 15-element list (Write/Edit included)
   //       - normalizeJsonSchema over varied schemas
-  //
-  //     Stability note: input_tokens will land in the 3k-6k range (kiro-cli
-  //     disguise baseline ~1500 + ~1500 for 15 tool schemas + ~500 system).
-  //     Assertion floor is 2000 to survive token-estimation drift.
+  //     input_tokens lands around 3k-6k (~1500 baseline + ~1500 tool schemas +
+  //     ~500 system); the floor of 2000 tolerates estimation drift.
   // --------------------------------------------------------------------------
   it(
     '16. POST /claude/v1/messages Claude Code realistic request shape',
     async () => {
-      // 15 Claude Code style tools. Schemas deliberately match real CLI
-      // shapes so any special-case description munging kicks in.
+      // 15 Claude Code style tools, shaped like the real CLI's.
       const tools = [
         {
           name: 'Read',
@@ -1613,9 +1542,8 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(typeof toolUse?.input?.file_path).toBe('string');
       expect(String(toolUse?.input?.file_path)).toMatch(/package\.json/);
 
-      // Token budget sanity — big tool list + system prompt should push
-      // total input well above the 1k kiro-cli disguise baseline.
-      // 反演 OFF 模式下 input_tokens 是 uncached only，必须加 cache_* 算总数。
+      // Big tool list + system prompt push total input well above the baseline.
+      // 反演 OFF 模式下 input_tokens 只算 uncached，总数要加回 cache_*。
       const totalInput =
         body.usage.input_tokens +
         (body.usage.cache_creation_input_tokens ?? 0) +
@@ -1628,12 +1556,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 17. is_error tool_result — recovery strategy
   //
-  //     Exercises the `toolResultError` branch in converter.ts:327 plus the
-  //     real model behavior when it sees a failed tool execution. The model
-  //     should NOT loop forever calling the same broken tool — it should
-  //     either acknowledge the failure in text, or switch to a different
-  //     tool. Either outcome is valid, but both must produce a well-formed
-  //     non-error response (status 200, stop_reason=tool_use|end_turn).
+  //     Exercises the `toolResultError` branch in converter.ts and how the model
+  //     handles a failed tool: acknowledge it in text or switch tools, never
+  //     loop on the same broken call. Either way: 200, stop_reason=tool_use|end_turn.
   // --------------------------------------------------------------------------
   it(
     '17. POST /claude/v1/messages is_error tool_result triggers recovery',
@@ -1716,13 +1641,11 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
         content: Array<Record<string, unknown>>;
         stop_reason: string;
       };
-      // Either the model retries with a different tool or it explains the
-      // failure in text. Both are valid recovery strategies.
+      // Recovery: a different tool, or an explanation in text.
       expect(['tool_use', 'end_turn']).toContain(turn2Body.stop_reason);
       expect(turn2Body.content.length).toBeGreaterThan(0);
 
-      // If recovery was via text, loosely check that the model acknowledged
-      // the error (keyword presence only — not a structural assertion).
+      // Text recovery: loose keyword check that the error was acknowledged.
       const textBlock = turn2Body.content.find((b) => b.type === 'text') as
         | { text?: string }
         | undefined;
@@ -1731,8 +1654,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
           /not found|exist|error|unable|missing|cannot|couldn't|doesn't/,
         );
       }
-      // If recovery was via another tool, it should NOT be the same failing
-      // Read call on the same path — that would be an infinite loop.
+      // Tool recovery: repeating the same failing Read would be an infinite loop.
       const retryReads = turn2Body.content.filter(
         (b) =>
           b.type === 'tool_use' &&
@@ -1748,15 +1670,10 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 18. Parallel regular tool_use — three Reads in one response
   //
-  //     Claude routinely parallelizes independent file reads. This
-  //     exercises the non-stream-handler.ts accumulation loop (lines 112-148)
-  //     under a REGULAR tool (not Task), verifying that multiple tool_use
-  //     blocks of the same name with distinct ids and distinct input bodies
-  //     round-trip correctly through the event stream decoder.
-  //
-  //     Distinct from test #11 which uses the Task tool — Task has a fixed
-  //     three-field input schema; Read has a much simpler one-field schema,
-  //     so a different code path through JSON accumulation is exercised.
+  //     Claude parallelizes independent file reads. Same-name tool_use blocks
+  //     with distinct ids and inputs must round-trip through the decoder and the
+  //     non-stream-handler.ts accumulation loop. Unlike #11 (Task, three-field
+  //     schema), Read's one-field schema takes a different JSON accumulation path.
   // --------------------------------------------------------------------------
   it(
     '18. POST /claude/v1/messages parallel Read of three files in one turn',
@@ -1806,13 +1723,10 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       const readBlocks = body.content.filter(
         (b) => b.type === 'tool_use' && (b as { name?: string }).name === 'Read',
       ) as Array<{ id?: string; input?: Record<string, unknown> }>;
-      // Require at least 3 parallel reads. If upstream degrades and
-      // the model only issues one, tighten only after confirming it's a
-      // model-behavior drift rather than a regression in kiro2claude.
+      // At least 3 parallel reads; on fewer, rule out model drift before blaming the gateway.
       expect(readBlocks.length).toBeGreaterThanOrEqual(3);
 
-      // Each block has a unique id AND a unique file_path — proves the
-      // decoder did not collapse or duplicate parallel tool_use frames.
+      // Unique ids and file_paths: the decoder didn't collapse or duplicate frames.
       const seenIds = new Set<string>();
       const seenPaths = new Set<string>();
       for (const block of readBlocks) {
@@ -1827,8 +1741,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
         seenPaths.add(fp);
       }
 
-      // At least one of the requested paths must actually appear — loose
-      // match because the model may normalize or prefix the paths.
+      // Loose match: the model may normalize or prefix the paths.
       const requestedPaths = ['/tmp/alpha.txt', '/tmp/bravo.txt', '/tmp/charlie.txt'];
       const matchCount = requestedPaths.filter((p) =>
         Array.from(seenPaths).some((sp) => sp.includes(p) || p.includes(sp)),
@@ -1841,12 +1754,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   // --------------------------------------------------------------------------
   // 19. Assistant prefill — silently dropped
   //
-  //     Claude Code sometimes submits a trailing assistant message to
-  //     "prefill" the model's response. The Kiro upstream rejects requests
-  //     whose last message is not user, so converter.ts:795-801 detects and
-  //     silently discards the trailing assistant. This test proves the
-  //     discard path does not break conversation continuity — the model must
-  //     answer the LAST user question, not the assistant prefill text.
+  //     A trailing assistant message "prefills" the response. The upstream
+  //     rejects a non-user last message, so converter.ts drops it; the model
+  //     must still answer the last user question, not the prefill text.
   // --------------------------------------------------------------------------
   it(
     '19. POST /claude/v1/messages trailing assistant prefill is silently dropped',
@@ -1863,10 +1773,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
               role: 'user',
               content: 'What is 3 plus 3? Answer with only the number, nothing else.',
             },
-            // Trailing assistant message — converter.ts:795 must silently drop
-            // this. If the drop fails, the upstream will either reject the
-            // request (non-200) or generate an unrelated response seeded
-            // from the prefill text.
+            // Must be dropped; otherwise non-200 or a reply seeded by the prefill.
             { role: 'assistant', content: '我认为答案是：' },
           ],
         },
@@ -1879,8 +1786,7 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
       expect(body.stop_reason).toBe('end_turn');
       const textBlock = body.content.find((b) => b.type === 'text');
       expect(textBlock).toBeDefined();
-      // The model must answer the user's question (3+3=6), not echo the
-      // prefill text. Loose regex accepts either Arabic or Chinese digit.
+      // 3+3=6, Arabic or Chinese digit.
       expect(textBlock?.text ?? '').toMatch(/6/);
     },
     LIVE_TIMEOUT_MS,
@@ -2011,19 +1917,15 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
 
   // --------------------------------------------------------------------------
   // 12. PDF document block — Claude Code's Read tool emits a message-level
-  //     `document` block for a PDF (confirmed empirically). Kiro has no document
-  //     channel, so the converter drops it. The request must still return 200
-  //     (graceful) and the model must answer the surrounding text. This locks in
-  //     the current — known-limited — behavior: a PDF is silently unreadable
-  //     through the proxy, but never crashes the pipeline.
+  //     `document` block for a PDF. Kiro has no document channel, so the PDF
+  //     can't be read through the proxy (known limitation); the request must
+  //     still return 200 and the model must answer the surrounding text.
   // --------------------------------------------------------------------------
   it(
     '12. a PDF document block is replaced with a placeholder; the request still succeeds (200)',
     async () => {
-      // rejectUnsupportedDocuments defaults to true (production), so the PDF is
-      // swapped for a text placeholder rather than silently dropped. The text
-      // instructions around it still drive the model — the request must succeed
-      // and the model must still obey the ACKNOWLEDGED instruction.
+      // rejectUnsupportedDocuments defaults to true, so the PDF becomes a text
+      // placeholder; the model must still obey the ACKNOWLEDGED instruction.
       const pdfB64 = generateMinimalPdfBytes().toString('base64');
       const res = await app.inject({
         method: 'POST',
@@ -2103,11 +2005,9 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
   );
 
   // --------------------------------------------------------------------------
-  // Tool-search beta (20251119): a client sending a synthetic
-  // `tool_search_tool_*` marker + `defer_loading` tools must NOT break. The
-  // marker carries no input_schema; forwarding it 1:1 made Kiro reject the
-  // request with HTTP 400. The converter now drops the marker and forwards the
-  // real (de-deferred) tools, so the request completes normally.
+  // Tool-search: a synthetic `tool_search_tool_*` marker + `defer_loading`
+  // tools must not break. The marker has no input_schema and forwarding it gets
+  // a 400, so the converter drops it and forwards the real (de-deferred) tools.
   // --------------------------------------------------------------------------
   it(
     'tool-search beta: marker dropped, real tools forwarded, request succeeds',
@@ -2139,7 +2039,6 @@ describe.skipIf(!HAS_ENV)('live E2E: kiro2claude end-to-end', () => {
           ],
         },
       });
-      // Previously this exact shape produced HTTP 400 from upstream.
       expect(res.statusCode).toBe(200);
       const body = res.json() as {
         content: Array<{ type: string; name?: string }>;

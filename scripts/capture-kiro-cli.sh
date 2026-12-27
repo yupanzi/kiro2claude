@@ -100,9 +100,8 @@ if ! "$KIRO2CLAUDE_CLI_BIN" whoami >/dev/null 2>&1; then
   exit 1
 fi
 
-# 本脚本识别的是 3.11.1 起的请求形态(对话请求的键、功能开关名);更老的版本录不出完整 fixture,
-# 若还无视 KIRO_KAS_ENDPOINT 重定向,抓包用的 "ping" 会直连真实上游并消耗 credits。触发前校验,
-# 版本读不出也中止。
+# 本脚本只识别 MIN_KAS_ENDPOINT_VERSION 起的请求形态(对话请求的键、功能开关名);更老的版本录不出
+# 完整 fixture,若还无视 KIRO_KAS_ENDPOINT 重定向,"ping" 会直连真实上游并消耗 credits。版本读不出也中止。
 MIN_KAS_ENDPOINT_VERSION="3.11.1"
 KIRO2CLAUDE_CLI_VERSION="$("$KIRO2CLAUDE_CLI_BIN" --version 2>/dev/null | awk '{print $NF}')"
 if ! node -e '
@@ -116,18 +115,15 @@ if ! node -e '
 fi
 
 mkdir -p "$(dirname "$OUT_PATH")"
-# GNU / BSD mktemp 的 `-t` 语义不一样，最小公约数写法是
-# `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`：macOS (BSD) 和 Linux (GNU)
-# 都接受这种绝对路径模板。
+# GNU / BSD mktemp 的 `-t` 语义不同，绝对路径模板两边都认。
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/kiro-cli-capture.XXXXXX")"
 trap 'cleanup' EXIT INT TERM
 
 CAPTURE_FILE="$WORKDIR/raw.json"
 SERVER_PID=""
 TUI_PID=""
-# 实际成功设置的 endpoint key（cleanup 据此只删自己设过的，不碰未设置的 key）。
-# 注意是 delete 而非恢复原值——脚本不保存原值，原本配过自定义 endpoint 的会丢。
-# 顶部声明，保证 trap 在脚本任意早期失败时引用都安全（set -u 下空数组也合法）。
+# 实际成功设置的 endpoint key：cleanup 只删这些。是 delete 而非恢复原值，原本配过自定义 endpoint 的会丢。
+# 顶部声明，trap 在任意早期失败时引用都安全（set -u 下空数组合法）。
 declare -a SET_KEYS=()
 
 # 收掉交互会话:结束 `script` 即关闭伪终端,TUI 收到挂断连带 KAS 子进程退出(raw 模式下 stdin EOF
@@ -289,7 +285,7 @@ capture_round() {
     | (cd "$WORKDIR" && exec env KIRO_KAS_ENDPOINT="$MOCK_URL" KIRO_KAS_CONTROL_PLANE_ENDPOINT="$MOCK_URL" \
         TERM="${TERM:-xterm-256color}" script "${SCRIPT_ARGS[@]}" >/dev/null 2>&1) &
   TUI_PID=$!
-  # 首次运行 kiro-cli 要先解包自带的 runtime(约 450MB),等得久一些
+  # 首次运行 kiro-cli 要先解包自带的 runtime,等得久一些
   for _ in $(seq 1 480); do
     [[ -e "$WORKDIR/done-$1" ]] && break
     kill -0 "$TUI_PID" 2>/dev/null || break

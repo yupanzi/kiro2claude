@@ -1,11 +1,9 @@
 /**
- * auto-capture 模块单测
+ * auto-capture 单测。
  *
- * 核心不变式：走查必须能从**本模块真实位置**解析到仓库根的
- * `scripts/capture-kiro-cli.sh`。vitest 下被测模块正跑在
- * `packages/core/src/kiro/`——固定 `'..','..'` 老实现失败的那个布局，所以真实
- * `import.meta.url` 位置是暴露 bug 的条件而非障碍，不必先抽成可注入的纯函数。
- * 第一组用例在老实现上会因 spawnSync 从未被调用而失败。
+ * 核心不变式：从本模块真实位置（`import.meta.url`）解析到仓库根的
+ * `scripts/capture-kiro-cli.sh`。vitest 下被测模块就在 `packages/core/src/kiro/`，
+ * 路径层级写错会直接暴露，不必抽成可注入的纯函数。
  *
  * mock spawnSync 的理由同 cli-version.test.ts（真跑脚本要求已登录的 kiro-cli 且
  * 会改本机 settings）；fs 用真的——「脚本确实在那」正是要断言的东西。
@@ -91,8 +89,8 @@ describe('runStartupAutoCapture', () => {
 
       const result = runStartupAutoCapture({ enabled: true });
 
-      // 这句是本文件的存在理由：老的固定 2 级实现会在这之前就返回
-      // 「未找到 scripts/capture-kiro-cli.sh」，spawnSync 一次都不会被调用。
+      // 路径解析错时会在这之前返回「未找到 scripts/capture-kiro-cli.sh」，
+      // spawnSync 一次都不会被调用。
       expect(mockSpawnSync).toHaveBeenCalledTimes(1);
       expect(result.message).not.toContain('未找到');
       expect(capturedScriptPath()).toBe(EXPECTED_SCRIPT);
@@ -176,8 +174,7 @@ describe('runStartupAutoCapture', () => {
     });
 
     it('spawnSync 直接抛也不穿透——启动期不能被 auto-capture 挂掉', () => {
-      // 反向守卫：index.ts 的调用处没有 try/catch，只有最外层 main().catch()，
-      // 穿透一次就是整个网关启动失败。头注释承诺「从不抛异常」，这条钉住它。
+      // 反向守卫：index.ts 的调用处没有 try/catch，穿透一次就是整个网关启动失败。
       mockSpawnSync.mockImplementation(() => {
         throw new Error('boom from spawnSync');
       });

@@ -1,7 +1,6 @@
 /**
  * Self-contained deterministic OCR fixture: six digits in a large 5×7 bitmap font,
- * 720×200 RGB PNG. Shared by the live image probes (`opus5-effort-matrix.mjs`,
- * `multi-image-attribution-probe.mjs`) so every probe reads the same glyphs.
+ * 720×200 RGB PNG. Shared by the live image probes so every probe reads the same glyphs.
  */
 import { deflateSync } from 'node:zlib';
 

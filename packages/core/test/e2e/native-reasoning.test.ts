@@ -99,8 +99,8 @@ interface NonStreamResponse {
   usage: { input_tokens: number; output_tokens: number };
 }
 
-// 选这个 prompt 的原因:更简单的算术题(如 17×23)模型会自决跳过 reasoning,让 e2e 误以为改造
-// bug。火车相遇题 + 显式 "showing your reasoning" 指令是稳定触发 reasoning 的 minimum complexity。
+// 更简单的算术题(如 17×23)模型会自决跳过 reasoning;火车相遇题 + 显式 "showing your
+// reasoning" 指令能稳定触发。
 const REASONING_PROMPT =
   'Solve step-by-step, showing your reasoning before the final answer: A train leaves city A at 9am traveling north at 80 km/h. Another train leaves city B, which is 540 km north of A, at 10am traveling south at 100 km/h. At what time do they meet?';
 
@@ -179,13 +179,12 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
       expect(thinkingBlock).toBeDefined();
       expect(textBlock).toBeDefined();
       expect(thinkingBlock?.thinking?.length).toBeGreaterThan(0);
-      // 关键：原生路径有 signature 字段（旧路径没有）
+      // 原生路径带 signature 字段
       expect(typeof thinkingBlock?.signature).toBe('string');
       expect(thinkingBlock?.signature?.length).toBeGreaterThan(0);
-      // 最终答案必须包含 391（17×23）
       // 火车题答案 12:33 / 12:33:20 (8/3 小时 ≈ 2h33m20s 从 10am 起算)
       expect(textBlock?.text).toMatch(/12:33|12:30|two trains.*meet|2.*hours.*33/i);
-      // thinking 文本不应残留 <thinking> 标签（原生路径根本不会有）
+      // thinking 文本不残留 <thinking> 标签
       expect(thinkingBlock?.thinking).not.toMatch(/<thinking>/);
     },
     LIVE_TIMEOUT_MS,
@@ -224,7 +223,7 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
   );
 
   // --------------------------------------------------------------------------
-  // C. 非流式 + opus-5.5 + enabled(视同 adaptive,budget_tokens 已不支持)
+  // C. 非流式 + opus-5.5 + enabled(视同 adaptive,budget_tokens 丢弃)
   //    验证:enabled 仍走原生路径,effort 取默认 high
   // --------------------------------------------------------------------------
   it(
@@ -366,16 +365,11 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
 
   // --------------------------------------------------------------------------
   // G. 流式 + opus-5.5 + adaptive + tool_use
-  //    验证 stream 状态机健壮性：**无论上游决定发不发 reasoning**，状态机
-  //    都不能产生坏数据。
+  //    无论上游发不发 reasoning（模型自决，简单 tool 任务可能跳过），stream 状态机
+  //    都不能产生坏数据；不用强 prompt 把测试调成"必发 reasoning"。
   //
-  //    上游的 reasoning 决策是 model 自决的——简单 tool 调用任务可能跳过
-  //    reasoning。诚实的 e2e 是验证 stream 在所有路径下都正确，而不是用强
-  //    prompt 把测试调到"必发 reasoning"再做断言。
-  //
-  //    本案专门触及 `closeReasoningBlockIfOpen()` 调用点：当 reasoning 确实
-  //    出现时，processToolUse 必须主动关 thinking block。当 reasoning 不出
-  //    现时，状态机不能擅自产生空 thinking block 或孤立的 signature_delta。
+  //    触及 `closeReasoningBlockIfOpen()`：reasoning 出现时 processToolUse 必须先关
+  //    thinking block；不出现时不能产生空 thinking block 或孤立的 signature_delta。
   // --------------------------------------------------------------------------
   it(
     'G. opus-5.5 + adaptive + stream + tool_use → stream state machine is sound regardless of reasoning',
@@ -390,8 +384,7 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
           required: ['expression'],
         },
       };
-      // 简单 calculator 任务——模型可能跳过 reasoning。
-      // 这正是要测的"退化路径下状态机正确"的关键场景。
+      // 简单 calculator 任务，模型可能跳过 reasoning：正是要测的退化路径。
       const res = await app.inject({
         method: 'POST',
         url: '/claude/v1/messages',
@@ -451,13 +444,9 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
 
   // --------------------------------------------------------------------------
   // K. 退化路径专测: opus-5.5 + adaptive + 简单 prompt
-  //    实事求是验证: 模型自决跳过 reasoning 时，我们的代码不能：
-  //      - 产生空的 thinking content block
-  //      - 错误地挂上 signature 字段
-  //    同时仍要正确传递顶层 additionalModelRequestFields 给上游让 model 自己决定。
-  //
-  //    G 验证"reasoning 出现时不变量"，K 验证"reasoning 不出现时不变量"。
-  //    两案合起来覆盖非流式 + 流式状态机所有分支。
+  //    模型自决跳过 reasoning 时，不能产生空 thinking block、不能挂 signature；
+  //    顶层 additionalModelRequestFields 照常上送，由模型决定。
+  //    与 G 合起来覆盖 reasoning 出现 / 不出现两组不变量。
   // --------------------------------------------------------------------------
   it(
     'K. opus-5.5 + adaptive + simple prompt → no spurious thinking block when model skips reasoning',
@@ -547,13 +536,10 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
 
   // --------------------------------------------------------------------------
   // J. 流式 + opus-5.5 + enabled(视同 adaptive)
-  //    验证：enabled 通道在流式下也正确——双通道映射成 effort + 状态机健壮性。
-  //
-  //    与 G 类似，承认 e2e 不能假设上游必发 reasoning（模型可能自决跳过）。
-  //    诚实测的是：
-  //      - 答案必须正确（验证 wire 字段没破坏请求路径）
-  //      - 出现/不出现都满足同一组不变量（流式状态机健壮性）
-  //    与 F 互补：F 验 adaptive 通道，J 验 enabled 通道；不变量集相同。
+  //    enabled 通道在流式下也正确。同 G，不假设上游必发 reasoning：
+  //      - 答案正确（wire 字段没破坏请求路径）
+  //      - reasoning 出现 / 不出现都满足同一组不变量
+  //    与 F 互补：F 验 adaptive 通道，J 验 enabled 通道。
   // --------------------------------------------------------------------------
   it(
     'J. opus-5.5 + enabled + stream → adaptive channel works, stream sound',
@@ -597,7 +583,7 @@ describe.skipIf(!HAS_ENV)('live E2E: native reasoning', () => {
   // L. 非流式 + Sonnet 5.5 + adaptive + effort=max
   //    验证:sonnet-5.5(thinking 常开)同样走原生 reasoning 路径 —— 上游接受顶层
   //    additionalModelRequestFields、回明文 thinking + signature。effort 用 max:sonnet-5.5 在 high
-  //    下对这道题会自决不思考(直打实测,xhigh / max 稳定思考),断言 thinking 块就会随机失败。
+  //    下对这道题会自决不思考(xhigh / max 稳定思考),断言 thinking 块就会随机失败。
   // --------------------------------------------------------------------------
   it(
     'L. sonnet-5.5 + adaptive + effort=max → native path (thinking block + signature)',

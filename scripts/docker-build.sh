@@ -1,24 +1,20 @@
 #!/usr/bin/env bash
 #
-# docker-build.sh —— 自动从 fixtures/kiro-cli-profile.json 派生 kiro-cli 版本号
-# 后调用 `docker build`，让镜像永远和当前 committed 的 client profile 同源。
+# docker-build.sh —— 从 fixtures/kiro-cli-profile.json 派生 kiro-cli 版本号后调用 `docker build`，
+# 镜像与 committed 的 client profile 同源。
 #
-# 为什么需要 wrapper：Dockerfile 的 `ARG VAR=default` 默认值必须是字面量，
-# 不能写成 `ARG VAR=$(cat fixture.json)`。所以让 docker build "自动同步" 的
-# 唯一办法是在 build 之前读 fixture 然后传 `--build-arg`。
+# 为什么要 wrapper：Dockerfile 的 `ARG VAR=default` 只能是字面量，只能 build 前读 fixture 传 `--build-arg`。
 #
 # 用法：
 #   ./scripts/docker-build.sh                                  # 默认 build,无 tag
-#   ./scripts/docker-build.sh -t kiro2claude              # 自动追加 :2.5.0
-#   ./scripts/docker-build.sh -t kiro2claude:dev          # 自动追加 kiro2claude:2.5.0
+#   ./scripts/docker-build.sh -t kiro2claude              # 自动追加 :<version>
+#   ./scripts/docker-build.sh -t kiro2claude:dev          # 自动追加 kiro2claude:<version>
 #   ./scripts/docker-build.sh --no-version-tag -t image        # 关掉自动 version tag
 #   ./scripts/docker-build.sh --no-cache -t kiro2claude   # 透传 docker build 任意参数
 #   pnpm docker:build -- -t kiro2claude                   # 通过 pnpm 跑(注意 -- 分隔符)
 #
-# 自动 version tag 行为（默认开启）：
-#   每个 -t / --tag 参数指向的 image,wrapper 会额外追加一个 -t IMAGE:${VERSION}。
-#   例如 `-t kiro2claude` 实际跑 `-t kiro2claude -t kiro2claude:2.5.0`，
-#   镜像同时具有 :latest（默认 tag）和 :2.5.0 两个引用。设 --no-version-tag 关闭。
+# 自动 version tag（默认开启）：每个 -t / --tag 的 image 额外追加 -t IMAGE:${VERSION}，
+#   如 `-t kiro2claude` 实际跑 `-t kiro2claude -t kiro2claude:<version>`。--no-version-tag 关闭。
 #
 # Exit code：透传 docker build 的退出码（exec docker build）。
 
@@ -49,9 +45,7 @@ if [[ "$VERSION" == "unknown" ]]; then
   exit 1
 fi
 
-# 处理 pnpm run docker:build -- ... 的 `--` 分隔符：
-# pnpm 把 `--` 透传给脚本（位置参数 $1），但 docker build 不接受 `--`
-# 作为 end-of-options 标记。这里 strip 掉首个 `--` 让传参语义统一。
+# pnpm run docker:build -- ... 会把 `--` 作为 $1 透传，docker build 不认，去掉首个 `--`。
 if [[ "${1:-}" == "--" ]]; then
   shift
 fi
@@ -98,11 +92,9 @@ done
 # ----------------------------------------------------------------------------
 # 为每个 image ref 计算 :${VERSION} 副本
 # ----------------------------------------------------------------------------
-# image ref 形态识别（按最后一段是否含 `:` 判断有无显式 tag）：
-#   image                          → base=image,           tagged=image:VERSION
-#   image:latest                   → base=image,           tagged=image:VERSION
-#   registry:5000/image            → base=registry:5000/image, tagged=image:VERSION (无 :tag)
-#   registry:5000/image:dev        → base=registry:5000/image, tagged=image:VERSION
+# 按最后一段是否含 `:` 判断有无显式 tag，追加 base:VERSION：
+#   image / image:latest                          → base=image
+#   registry:5000/image / registry:5000/image:dev → base=registry:5000/image
 declare -a EXTRA_TAG_ARGS=()
 if [[ "$ADD_VERSION_TAG" == "true" ]]; then
   for ref in "${IMAGE_REFS[@]}"; do

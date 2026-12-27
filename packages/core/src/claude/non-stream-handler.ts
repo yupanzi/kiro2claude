@@ -1,13 +1,7 @@
 /**
- * Non-streaming request handler.
+ * Non-streaming request handler: call provider → `reduceKiroResponse` → 组装 Claude `message` JSON。
  *
- * Owns the non-streaming code path:
- * call provider → read raw Buffer response → `reduceKiroResponse` (帧归约 +
- * thinking 提取 + 工具救援 + silent-failure 判定,见 non-stream-reduce.ts) →
- * 组装成一条 Claude `message` 响应 JSON。
- *
- * 重试循环、计费 hook、reply 形状留在本文件;归约语义抽到 non-stream-reduce.ts
- * 与 OpenAI 非流式 handler 共用(单一真相源,杜绝漂移)。
+ * 重试循环、计费 hook、reply 形状在本文件;归约语义在 non-stream-reduce.ts,与 OpenAI 非流式共用。
  */
 
 import type { AxiosResponse } from 'axios';
@@ -36,12 +30,9 @@ import type { ToolTextRegistry } from './tool-call-text.js';
 /**
  * Handle a non-streaming `/claude/v1/messages` request.
  *
- * `emptyStreamRetries`: 上游返回「200 + 零内容帧」空响应时,对同一请求最多重发
- * 这么多次来吸收瞬时空流(见 `Config.emptyStreamRetries`)。耗尽仍空 → 503
- * `overloaded_error`。返回值标记最终是否为空,供上层诊断抓包。
- *
- * `rescueRegistry`: 泄漏工具调用文本救援的工具注册表(tool-call-text.ts),
- * undefined = 关闭。见 `Config.toolCallTextRescue`。
+ * `emptyStreamRetries`: 空响应时对同一请求最多重发的次数(`Config.emptyStreamRetries`),耗尽仍空 →
+ * 503 `overloaded_error`;返回值标记最终是否为空,供上层诊断抓包。
+ * `rescueRegistry`: 泄漏工具调用救援的注册表,undefined = 关闭(`Config.toolCallTextRescue`)。
  */
 export async function handleNonStreamRequest(
   provider: KiroProvider,
@@ -59,24 +50,20 @@ export async function handleNonStreamRequest(
   const maxAttempts = 1 + Math.max(0, emptyStreamRetries);
   let emptyAttempts = 0;
 
-  // Client-disconnect tracking so an aborted client never drives further
-  // empty-stream retries (each retry is a real upstream call that spends
-  // credit for a response no one will read). Mirrors the stream handler.
+  // An aborted client must not drive further retries (each spends credit). Mirrors the stream handler.
   const aborted = { value: false };
   reply.raw.on('close', () => {
     aborted.value = true;
   });
 
-  // 每个 attempt 独立解码 + 归约;空响应(silent failure)且仍有重试额度时重发
-  // 同一请求。所有累加状态都在循环内声明,天然每次重置。
+  // 每个 attempt 独立解码 + 归约;累加状态都在循环内声明,每次重置。
   for (let attempt = 1; ; attempt++) {
     let response: AxiosResponse;
     try {
       response = await provider.callApi(kiroRequest);
     } catch (e) {
-      // A THROW is a real upstream failure classified by retry-executor —
-      // forward it verbatim (zero-retry-forwarding contract). Only empty 200
-      // responses (the silentFailure path below) retry.
+      // A throw is a real upstream failure already classified by retry-executor: forward it
+      // verbatim. Only empty 200 responses retry.
       log.error({
         msg: 'Kiro API non-stream call failed',
         attempt,
@@ -88,7 +75,6 @@ export async function handleNonStreamRequest(
     }
     log.info({ msg: 'Kiro API non-stream call succeeded', duration_ms: Date.now() - apiStart });
 
-    // Read response body
     let bodyBytes: Buffer;
     try {
       const data = response.data;
@@ -100,8 +86,7 @@ export async function handleNonStreamRequest(
         bodyBytes = Buffer.from(JSON.stringify(data));
       }
     } catch (e) {
-      // Raw `e` goes to the log only — never into the client body (leak rule):
-      // it can carry internal/upstream detail. Client gets a neutral message.
+      // Raw `e` goes to the log only, never into the client body (leak rule).
       log.error({ msg: 'failed to read response body', error: String(e) });
       reply
         .status(502)
@@ -111,7 +96,6 @@ export async function handleNonStreamRequest(
 
     log.debug({ msg: 'response body received', body_size: bodyBytes.length });
 
-    // 帧归约 + 后处理(工具救援 / stop_reason 定稿 / 判空)。
     const {
       textContent,
       toolUses,
@@ -133,22 +117,17 @@ export async function handleNonStreamRequest(
       rescueRegistry,
     );
 
-    // 物化一次:判空/错误/成功三条路径都要读它,取同一份快照才保证同一条日志里
-    // metering_lost 与 event_counts 互相自洽,读的人也不必回头论证中途没人改过这个
-    // Map。与 stream-handler.ts 的 finalEventCounts、openai/non-stream-transport.ts
-    // 的 eventCounts 同手法。
+    // 物化一次:三条路径读同一份快照,同一条日志里 metering_lost 与 event_counts 才自洽
+    // (同 stream-handler.ts 的 finalEventCounts)。
     const finalEventCounts = Object.fromEntries(eventCounts);
 
-    // Mid-stream upstream Error/Exception frame → surface as a real error instead
-    // of silently returning partial content (or being misread as an empty stream
-    // and burning retries). Non-stream never mid-commits (single reply.send at the
-    // end), so discarding partial content and sending an error is always safe.
-    // retryable → 503/overloaded_error (SDK retries); fatal → 502/api_error.
+    // Mid-stream upstream Error/Exception frame → a real error, not partial content or an
+    // empty stream. Non-stream never mid-commits, so discarding partial content is safe.
+    // retryable → 503/overloaded_error; fatal → 502/api_error.
     if (upstreamError) {
-      // 上游零帧拒绝(event_counts 里没有任何已计费迹象)= 瞬时故障,重发几乎必然
-      // 恢复且无成本可烧 → 走与空响应相同的有界重试。上游**已开工**才是确定性终止,
-      // 那时重发只会再烧一遍。与流式路径 deterministicUpstreamError 对称;判据用
-      // sawBillableWork 而非「有无 toolUses/文本」(GPT 加密 reasoning 不可见但计费)。
+      // 零帧拒绝(无已计费迹象)= 瞬时故障,走与空响应相同的有界重试;上游已开工才是确定性
+      // 终止。与流式 deterministicUpstreamError 对称;判据是 sawBillableWork 而非「有无可见
+      // 内容」(GPT 加密 reasoning 不可见但计费)。
       if (
         canRetryZeroWorkRejection(upstreamError, finalEventCounts) &&
         attempt < maxAttempts &&
@@ -164,10 +143,7 @@ export async function handleNonStreamRequest(
         });
         continue;
       }
-      // Bill any credit already consumed before the error (a Metering frame may
-      // have preceded it): the early error return must not silently drop that
-      // credit from the local quota tracker. Only when a Metering frame was
-      // actually captured.
+      // Bill credit already consumed before the error, when a Metering frame was captured.
       if (kiroMetering) {
         const finalInputTokens = contextInputTokens ?? inputTokens;
         const hookEvent = buildKiroUsageFinishEvent({
@@ -187,8 +163,7 @@ export async function handleNonStreamRequest(
         upstream_error: upstreamError,
         downstream_status: status,
         input_tokens: contextInputTokens ?? inputTokens,
-        // 这条路径上 usage-finish hook 只在 `if (kiroMetering)` 里跑,所以「已开工
-        // 但没拿到 Metering」的漏账**对 plugin 不可见**——日志是它唯一的出口。
+        // 这里 hook 只在有 Metering 时跑,「已开工但没 Metering」的漏账只能从日志看到。
         ...buildMeteringLogFields(kiroMetering, finalEventCounts),
         event_counts: finalEventCounts,
         unknown_event_types: [...unknownEventTypes],
@@ -200,12 +175,9 @@ export async function handleNonStreamRequest(
 
     if (silentFailure) {
       emptyAttempts++;
-      // silentFailure 已要求 toolUses 为空,故 stopReason==='tool_use' 等价于
-      // 「宣告了 tool_use 却无一帧 isComplete」= 截断 tool 帧 = 内容绑定的确定性
-      // 失败(重发必然再次截断)。与流式路径 truncatedToolUse 对称,不烧重试预算。
+      // silentFailure 已要求 toolUses 为空,故 stopReason==='tool_use' = 宣告了 tool_use 却无一帧
+      // isComplete = 确定性失败(重发必然再次截断),不烧重试预算。与流式 truncatedToolUse 对称。
       const truncatedToolUse = stopReason === 'tool_use';
-      // 还有重试额度、且客户端仍在 → 重发同一请求吸收瞬时空流。客户端已断开则
-      // 不再重试(避免为没人读的响应继续烧上游 credit)。
       if (attempt < maxAttempts && !aborted.value && !truncatedToolUse) {
         log.warn({
           msg: 'upstream returned empty non-stream response, retrying',
@@ -227,8 +199,7 @@ export async function handleNonStreamRequest(
           tool_use_names: [...announcedToolNames],
         });
       }
-      // 重试耗尽仍空 → 503 overloaded_error。多次尝试全空 = 确定性空流,
-      // 失败绑定在请求内容上,文案提示压缩/裁剪会话(与流式路径一致)。
+      // 重试耗尽仍空 → 503 overloaded_error(文案选择同流式路径)。
       log.warn({
         msg: 'upstream returned empty non-stream response',
         empty_attempts: emptyAttempts,
@@ -238,18 +209,15 @@ export async function handleNonStreamRequest(
         tool_use_names: [...announcedToolNames],
         total_duration_ms: Date.now() - apiStart,
       });
-      // 首次尝试即定案 → emptyAttempts 停在 1,单看次数会误退回「please retry」,
-      // 显式传标志走「压缩会话」文案。
+      // 首次即定案时 emptyAttempts 停在 1,需显式传标志才走「压缩会话」文案。
       const emptyMessage = selectEmptyUpstreamMessage(emptyAttempts, truncatedToolUse);
       reply.status(503).send(createErrorResponse('overloaded_error', emptyMessage));
       return { emptyResponse: true, emptyAttempts };
     }
 
-    // Build response content
     const content: Record<string, unknown>[] = [];
 
-    // 上游给出 ReasoningContent → thinking block(含 signature,可被下游用作 Anthropic
-    // multi-turn thinking continuation);signature-only 也是有效 payload。
+    // ReasoningContent → thinking block(含 signature 供多轮回传);signature-only 也有效。
     const thinkingDetected = !!(reasoningText || reasoningSignature);
     if (thinkingDetected) {
       const thinkingBlock: Record<string, unknown> = { type: 'thinking', thinking: reasoningText };
@@ -257,27 +225,22 @@ export async function handleNonStreamRequest(
       content.push(thinkingBlock);
     }
 
-    // thinking 块之后追加 text,再追加 toolUses。
     if (textContent) {
       content.push({ type: 'text', text: textContent });
     }
 
     content.push(...toolUses);
 
-    // GPT / ergo 的不透明推理 → `redacted_thinking`,排在最后:流式里它晚于 tool_use 到达、只能追加在
-    // 已发的块之后,非流式同序(见 `redactedThinkingBlock`)。
+    // GPT / ergo 的不透明推理 → `redacted_thinking`,排在最后,与流式同序(见 `redactedThinkingBlock`)。
     const opaqueBlock = opaqueReasoning
       ? redactedThinkingBlock(opaqueReasoning, model, toolUses.length > 0)
       : undefined;
     if (opaqueBlock) content.push(opaqueBlock);
 
-    // Estimate output tokens
     const outputTokens = estimateOutputTokens(content);
 
-    // Use contextUsageEvent input_tokens if available
     const finalInputTokens = contextInputTokens ?? inputTokens;
 
-    // Run hook bus so plugins can shape wire usage
     const hookEvent = buildKiroUsageFinishEvent({
       model,
       inputTokens: finalInputTokens,
@@ -314,7 +277,7 @@ export async function handleNonStreamRequest(
       tool_use_count: toolUses.length,
       thinking_detected: thinkingDetected,
       ...buildMeteringLogFields(kiroMetering, finalEventCounts),
-      // 前向兼容观测:上游若发来未识别 event-type,在此显形(当前为良性 metadata)。
+      // 前向兼容观测:上游新增的未识别 event-type 在此显形。
       unknown_event_types: [...unknownEventTypes],
       total_duration_ms: Date.now() - apiStart,
     });

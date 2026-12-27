@@ -1,15 +1,7 @@
-/**
- * AWS Event Stream header parsing.
- *
- * Implements parsing for all 10 header value types defined by the
- * AWS Event Stream protocol.
- */
+/** AWS Event Stream header parsing (all 10 value types). */
 
 import { ParseException } from './error.js';
 
-/**
- * Header value type identifiers (10 types defined by the protocol).
- */
 export enum HeaderValueType {
   BoolTrue = 0,
   BoolFalse = 1,
@@ -23,9 +15,6 @@ export enum HeaderValueType {
   Uuid = 9,
 }
 
-/**
- * Convert a raw byte to a HeaderValueType, or throw on invalid values.
- */
 function headerValueTypeFromByte(value: number): HeaderValueType {
   if (value >= 0 && value <= 9) {
     return value as HeaderValueType;
@@ -33,7 +22,6 @@ function headerValueTypeFromByte(value: number): HeaderValueType {
   throw new ParseException({ type: 'InvalidHeaderType', value });
 }
 
-/** Discriminated union for header values */
 export type HeaderValue =
   | { kind: 'Bool'; value: boolean }
   | { kind: 'Byte'; value: number } // i8
@@ -45,67 +33,45 @@ export type HeaderValue =
   | { kind: 'Timestamp'; value: bigint } // i64 millis
   | { kind: 'Uuid'; value: Buffer }; // 16 bytes
 
-/**
- * Try to extract the string value from a HeaderValue.
- * Returns undefined if the value is not a String.
- */
 export function headerValueAsStr(hv: HeaderValue): string | undefined {
   return hv.kind === 'String' ? hv.value : undefined;
 }
 
-/**
- * Message header collection.
- */
 export class Headers {
   private readonly inner: Map<string, HeaderValue> = new Map();
 
-  /** Insert a header */
   insert(name: string, value: HeaderValue): void {
     this.inner.set(name, value);
   }
 
-  /** Get a header value by name */
   get(name: string): HeaderValue | undefined {
     return this.inner.get(name);
   }
 
-  /** Get a string-typed header value */
   getString(name: string): string | undefined {
     const v = this.get(name);
     return v ? headerValueAsStr(v) : undefined;
   }
 
-  /** Get the :message-type header */
   messageType(): string | undefined {
     return this.getString(':message-type');
   }
 
-  /** Get the :event-type header */
   eventType(): string | undefined {
     return this.getString(':event-type');
   }
 
-  /** Get the :exception-type header */
   exceptionType(): string | undefined {
     return this.getString(':exception-type');
   }
 
-  /** Get the :error-code header */
   errorCode(): string | undefined {
     return this.getString(':error-code');
   }
 }
 
-/**
- * Parse headers from a binary buffer.
- *
- * @param data - The buffer containing header data
- * @param headerLength - Total length of header data in bytes
- * @returns Parsed Headers
- * @throws ParseException on parse errors
- */
+/** @throws ParseException on parse errors */
 export function parseHeaders(data: Buffer, headerLength: number): Headers {
-  // Validate data length
   if (data.length < headerLength) {
     throw new ParseException({
       type: 'Incomplete',
@@ -118,14 +84,12 @@ export function parseHeaders(data: Buffer, headerLength: number): Headers {
   let offset = 0;
 
   while (offset < headerLength) {
-    // Read header name length (1 byte)
     if (offset >= data.length) {
       break;
     }
     const nameLen = data[offset];
     offset += 1;
 
-    // Validate name length
     if (nameLen === 0) {
       throw new ParseException({
         type: 'HeaderParseFailed',
@@ -133,7 +97,6 @@ export function parseHeaders(data: Buffer, headerLength: number): Headers {
       });
     }
 
-    // Read header name
     if (offset + nameLen > data.length) {
       throw new ParseException({
         type: 'Incomplete',
@@ -144,7 +107,6 @@ export function parseHeaders(data: Buffer, headerLength: number): Headers {
     const name = data.subarray(offset, offset + nameLen).toString('utf-8');
     offset += nameLen;
 
-    // Read value type (1 byte)
     if (offset >= data.length) {
       throw new ParseException({
         type: 'Incomplete',
@@ -155,7 +117,6 @@ export function parseHeaders(data: Buffer, headerLength: number): Headers {
     const valueType = headerValueTypeFromByte(data[offset]);
     offset += 1;
 
-    // Parse value based on type
     const result = parseHeaderValue(data, offset, valueType);
     headers.insert(name, result.value);
     offset = result.newOffset;
@@ -164,9 +125,6 @@ export function parseHeaders(data: Buffer, headerLength: number): Headers {
   return headers;
 }
 
-/**
- * Ensure there are enough bytes remaining in the buffer.
- */
 function ensureBytes(data: Buffer, offset: number, needed: number): void {
   const available = data.length - offset;
   if (available < needed) {
@@ -178,10 +136,7 @@ function ensureBytes(data: Buffer, offset: number, needed: number): void {
   }
 }
 
-/**
- * Parse a single header value from the buffer at the given offset.
- * Returns the parsed value and the new offset after consuming the value bytes.
- */
+/** Returns the value and the offset just past it. */
 function parseHeaderValue(
   data: Buffer,
   offset: number,

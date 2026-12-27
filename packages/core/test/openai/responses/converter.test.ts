@@ -37,8 +37,8 @@ describe('convertResponsesRequest', () => {
   });
 
   it('developer item after the conversation started stays in place as role:system', () => {
-    // 开头的 developer 项与 instructions 一起是请求级 system(Codex fixture 里五个 developer
-    // 全在开头);对话开始后出现的是中途插入,原位保留,不提到开头。
+    // 开头的 developer 项与 instructions 一起是请求级 system;对话开始后出现的是中途插入,
+    // 原位保留,不提到开头。
     const r = conv(
       base({
         instructions: 'inst',
@@ -82,7 +82,7 @@ describe('convertResponsesRequest', () => {
     expect(tr).toMatchObject({ type: 'tool_result', tool_use_id: 'call_1', content: '20C' });
   });
 
-  it('function_call_output 的 output 是 part 数组时归一成文本(0.147 code mode 实测形态)', () => {
+  it('function_call_output 的 output 是 part 数组时归一成文本(code mode 实测形态)', () => {
     const r = conv(
       base({
         input: [
@@ -306,10 +306,9 @@ describe('convertResponsesRequest — code mode', () => {
     });
   });
 
-  it('functions 展开为裸名、collaboration 展开并记映射(0.147+)', () => {
-    // 0.147.0 起 code mode 把 exec/wait 折进 functions 容器;实测子工具仍按裸名回调,
-    // 故只展开、不改名。漏展开的后果是零工具上送——模型永远拿不到工具。
-    // collaboration 同样展开,但必须记映射:响应侧漏写 namespace → `unsupported call`。
+  it('functions 展开为裸名、collaboration 展开并记映射', () => {
+    // code mode 把 exec/wait 折进 functions 容器,子工具仍按裸名回调,故只展开、不改名;
+    // 漏展开 = 零工具上送。collaboration 同样展开,但必须记映射:响应侧漏写 namespace → `unsupported call`。
     const {
       payload,
       codec: { customToolNames },
@@ -345,8 +344,7 @@ describe('convertResponsesRequest — code mode', () => {
   });
 
   it('functions namespace 只展开一层:内层容器按未支持 type 丢弃,不往下钻', () => {
-    // 只摊平一层:第 2 层容器原样落到 convertTools 按未支持 type 丢弃(为什么不递归 =
-    // 结构上堵死栈溢出通道,理由见 expandNamespaces 头注释)。
+    // 第 2 层容器原样落到 convertTools 按未支持 type 丢弃(不递归的理由见 expandNamespaces 头注释)。
     const nested: ResponsesTool = {
       type: 'namespace',
       name: 'functions',
@@ -466,7 +464,7 @@ describe('convertResponsesRequest — code mode', () => {
 
 // ============================================================================
 // 真实 wire fixture:抓自 Docker 里的真实 Codex(code mode),脱敏 + 截断长文本。
-// 钉住的是**上游客户端实际发什么**,而非我们以为它发什么——形态变了这条先红。
+// 钉住上游客户端实际发什么——形态变了这条先红。
 // ============================================================================
 
 describe('convertResponsesRequest — 真实 Codex code mode 抓包', () => {
@@ -517,9 +515,9 @@ describe('convertResponsesRequest — 真实 Codex code mode 抓包', () => {
 
   it('真实长度的 freeform 描述在默认 cap 下,适配说明不被截断', () => {
     // 说明是载荷性的——丢了模型就不知道该把裸文本填进 input 字段,而 description cap 从
-    // **尾部**截,它是第一个被切的。
-    // ⚠ 不能直接用 fixture 的描述:它在脱敏时被截到百余字,离 32K cap 差三个数量级,
-    // 那样的断言恒真、测不出任何回归。这里用真实观测长度(Codex `exec` 实测 10199 字符)。
+    // 尾部截,它是第一个被切的。
+    // 不能直接用 fixture 的描述:脱敏时已截到百余字,离 32K cap 太远,断言恒真。
+    // 这里用 Codex `exec` 描述的真实长度。
     const REAL_FREEFORM_DESCRIPTION_LEN = 10_199;
     const { payload: p } = convertResponsesRequest(
       base({
@@ -568,13 +566,12 @@ describe('convertResponsesRequest — 真实 Codex code mode 抓包', () => {
 });
 
 // ============================================================================
-// 真实 wire fixture 之二:namespace 嵌套形态(抓包来源 Codex 0.147.0)。采集与脱敏方式
-// 同上一组,差异只有两处——function/custom 工具折进 `functions` 默认命名空间容器、
-// function_call_output 的 output 是 part 数组。上一组 fixture 不删:扁平形态仍需支持,
-// 判别只看结构、不看版本。
+// 真实 wire fixture 之二:namespace 嵌套形态。采集与脱敏方式同上一组,差异只有两处——
+// function/custom 工具折进 `functions` 默认命名空间容器、function_call_output 的 output
+// 是 part 数组。上一组 fixture 不删:扁平形态仍需支持,判别只看结构、不看版本。
 // ============================================================================
 
-describe('convertResponsesRequest — 真实 Codex 0.147+ code mode 抓包(functions namespace)', () => {
+describe('convertResponsesRequest — 真实 Codex code mode 抓包(functions namespace)', () => {
   const fixture = JSON.parse(
     readFileSync(
       new URL('../../fixtures/responses/codex-code-mode-namespaced-request.json', import.meta.url),

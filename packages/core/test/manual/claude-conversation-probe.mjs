@@ -15,7 +15,7 @@ import { CLAUDE_MODEL } from './_harness.mjs';
 const base = process.env.K2C_PROBE_BASE ?? 'http://127.0.0.1:18941';
 const dockerBase = process.env.K2C_PROBE_DOCKER_BASE ?? 'http://host.docker.internal:18941';
 const image = process.env.K2C_CLAUDE_IMAGE ?? 'kiro2claude-cc:validation-latest';
-const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/conversation-integrity-2026-09-07');
+const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/conversation-integrity');
 const scenarios = (process.env.K2C_PROBE_SCENARIOS ?? 'baseline,mixed,tool-error,thinking-error,partial-tool,text-error,text-eof,tool-then-partial,text-eof-once,thinking-eof-once').split(',');
 const timeoutMs = Number(process.env.K2C_PROBE_TIMEOUT_MS ?? 240_000);
 const results = [];

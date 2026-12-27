@@ -1,14 +1,11 @@
 /**
- * Pin: 429 from upstream MUST throw immediately and pass through without
- * being absorbed by any gateway-side retry loop. The downstream client SDK
- * is the right place to apply HTTP-standard back-off; retrying on the
- * gateway only consumes more quota and delays the rate-limit signal.
+ * Pin: upstream 429 throws immediately, never absorbed by a gateway-side retry loop.
+ * Back-off belongs to the downstream client SDK; retrying here only burns quota and
+ * delays the rate-limit signal.
  *
- * Adjacent contract: 408 and 5xx are also single-attempt — kiro2claude is a
- * zero-backoff forwarding gateway. The only retries the gateway performs are
- * the 401-bearer-invalid force-refresh path (covered in retry-executor.test.ts)
- * and the 400 THINKING_SIGNATURE_INVALID strip-retry (covered in
- * retry-executor-thinking-signature.test.ts).
+ * 408 and 5xx are also single-attempt (zero-backoff forwarding gateway). The only gateway
+ * retries are the 401 force-refresh (retry-executor.test.ts) and the 400
+ * THINKING_SIGNATURE_INVALID strip-retry (retry-executor-thinking-signature.test.ts).
  */
 
 import { describe, expect, it } from 'vitest';
@@ -32,7 +29,6 @@ describe('RetryExecutor — 429 fast-path / 408+5xx pass-through', () => {
 
     await expect(executor.execute(baseRequest)).rejects.toThrow(ProviderError);
 
-    // The whole point: 429 short-circuits the (zero-backoff) loop entirely.
     expect(post).toHaveBeenCalledTimes(1);
   });
 
@@ -108,8 +104,6 @@ describe('RetryExecutor — 429 fast-path / 408+5xx pass-through', () => {
 
     await expect(executor.execute(baseRequest)).rejects.toThrow(ProviderError);
 
-    // Single attempt — transient failures are forwarded verbatim with
-    // Retry-After so the downstream client SDK applies its own back-off.
     expect(post).toHaveBeenCalledTimes(1);
   });
 
@@ -136,7 +130,7 @@ describe('RetryExecutor — 429 fast-path / 408+5xx pass-through', () => {
   });
 
   it('classifies a 500 naming MODEL_TEMPORARILY_UNAVAILABLE as `overloaded`, not `transient`', async () => {
-    // Verbatim body observed from upstream during a real capacity event.
+    // Verbatim upstream body from a real capacity event.
     const body =
       '{"message":"Encountered unexpectedly high load when processing the request, please try again.","reason":"MODEL_TEMPORARILY_UNAVAILABLE"}';
     const { client, post } = makeStubAxios({ status: 500, data: body, headers: {} });
@@ -159,9 +153,8 @@ describe('RetryExecutor — 429 fast-path / 408+5xx pass-through', () => {
   });
 
   it('leaves a 500 with no named reason as `transient` (unknown state stays unknown)', async () => {
-    // Reverse guard. This body also says "please try again" but names no
-    // reason — it must NOT be upgraded to `overloaded`, or the 503 label stops
-    // meaning "capacity" and becomes a catch-all again.
+    // Reverse guard: this body also says "please try again" but names no reason.
+    // Upgrading it would turn the 503 label back into a catch-all.
     const body =
       '{"message":"Encountered an unexpected error when processing the request, please try again.","reason":null}';
     const { client } = makeStubAxios({ status: 500, data: body, headers: {} });

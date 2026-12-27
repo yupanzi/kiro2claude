@@ -2,8 +2,8 @@
  * 截断 tool_use 的终态守卫。
  *
  * 上游偶发「宣告 tool_use、发了几段 input 分片、却从未发 isComplete」就断流。
- * Claude Code 2.1.263 实测:只改 stop_reason=max_tokens 仍会先解析已关闭工具块,
- * 报 InputValidationError。工具参数必须缓存到 isComplete 再发,截断调用不上 wire。
+ * Claude Code 读 stop_reason 之前就解析已关闭的工具块:只改 stop_reason=max_tokens 仍报
+ * InputValidationError。工具参数必须缓存到 isComplete 再发,截断调用不上 wire。
  *
  * 与 mid-stream Exception 同一条红线：绝不静默截断成看似完整的 message_stop。
  */
@@ -77,7 +77,7 @@ describe('截断 tool_use（无 isComplete）的终态', () => {
 
     const { json, stopped } = accumulateToolInput(events);
 
-    // 真实 Claude Code 在读取 stop_reason 之前便会解析工具块。不能仅改终态。
+    // 只改终态不够(见文件头)。
     expect(json).toBe('');
     expect(stopped).toBe(false);
     expect(
@@ -191,7 +191,7 @@ describe('截断 tool_use（无 isComplete）的终态', () => {
   });
 
   /**
-   * ★ 最关键的反向守卫。「空壳帧(有名字、零 input)+ 立即断流」是**确定性空流**,
+   * 反向守卫。「空壳帧(有名字、零 input)+ 立即断流」是确定性空流,
    * stream-handler 靠 `!hasContent() && hasIncompleteToolUse()` 认出它并单次
    * 定案、不耗重试预算(踩坑「空流有界重试」)。它与「有 input 分片」的 max_tokens
    * 属不同终态,且两者都不得向客户端发送未完成调用。
@@ -261,7 +261,7 @@ describe('非流式路径：截断终态必须与流式同源', () => {
     reduceKiroResponse({ body: Buffer.concat(frames) }, MODEL, new Map(), undefined);
 
   /**
-   * ★ 本组两条钉住的分叉:守卫若写成 `toolUses.length > 0`,「一个都没完成」的截断会
+   * 本组两条钉住的分叉:守卫若写成 `toolUses.length > 0`,「一个都没完成」的截断会
    * 全部落进 `else if (hasToolUse)`。它比 `hasContent()` 严格,漏掉「有文本」「有 input
    * 分片」两种上游已开工的形态。
    */

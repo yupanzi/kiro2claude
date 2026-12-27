@@ -1,10 +1,4 @@
-/**
- * Shared API Key authentication preHandler hook.
- *
- * Validates the API key from the `x-api-key` header or
- * `Authorization: Bearer <token>` header. Used by both the Claude-compatible
- * routes and the Kiro passthrough routes.
- */
+/** Shared API key authentication (`x-api-key` or `Authorization: Bearer`). */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 

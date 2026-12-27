@@ -1,10 +1,9 @@
 /**
  * OpenAI 层共享流式传输脚手架(chat + responses 共用)。
  *
- * 传输编排(deferred commit + 空流有界重试 + 断连 drain 计费 + keepalive)是
- * claude/stream-handler.ts 的结构复制,但**只服务 openai/ 两个新端点**,不碰
- * Claude 红线(坑「空流有界重试」)。语义核心复用 `StreamContext`(坑「工具调用文本泄漏」)。协议差异(chat
- * chunk vs responses 事件、终止行)通过 `OpenAiStreamProtocol` 注入。
+ * 传输编排(deferred commit + 空流有界重试 + 断连 drain 计费 + keepalive)是 claude/stream-handler.ts
+ * 的结构复制,只服务 openai/ 端点,不碰 Claude 红线(坑「空流有界重试」)。语义核心复用 `StreamContext`
+ * (坑「工具调用文本泄漏」)。协议差异(chat chunk vs responses 事件、终止行)经 `OpenAiStreamProtocol` 注入。
  *
  * usage 用 StreamContext 原始 token(不经 buildClaudeUsagePayload)。错误信封
  * chat 与 responses 同形 `{error:{...}}`,共用 `createOpenAiError`。
@@ -48,10 +47,8 @@ export interface StreamEncoder {
 export interface OpenAiStreamProtocol<E extends StreamEncoder> {
   makeEncoder(model: string): E;
   /**
-   * 成功终结:已把 `generateFinalEvents()` 的 SseEvent 逐个 push 过 encoder 后,
-   * 追加的协议终止行。chat: (include_usage?)usage chunk + `[DONE]`;
-   * responses: encoder.finalize(usage) → `response.completed`。
-   * 传入 ctx 以读原始 token 构造 usage。
+   * `generateFinalEvents()` 的事件 push 过 encoder 后追加的协议终止行。chat: (include_usage?)usage
+   * chunk + `[DONE]`;responses: encoder.finalize(usage) → `response.completed`。ctx 用于读原始 token。
    */
   finalTerminal(encoder: E, ctx: StreamContext): string[];
   /** committed 后的 in-band 错误行(chat/responses 同形错误对象;responses 无 [DONE])。 */
@@ -86,8 +83,8 @@ export async function runOpenAiStream<E extends StreamEncoder>(
   let committed = false;
   let upstreamData: { destroy?: (err?: Error) => void } | undefined;
   let draining = false;
-  // 见 claude/stream-handler.ts 同名标志:drain grace 到期时我们自己 destroy
-  // socket,读流随之抛 ERR_STREAM_PREMATURE_CLOSE 是预期结果而非上游故障。
+  // 见 claude/stream-handler.ts 同名标志:drain grace 到期时自己 destroy socket,
+  // 随后的 ERR_STREAM_PREMATURE_CLOSE 是预期结果而非上游故障。
   let graceDestroyed = false;
   // 见 claude/stream-handler.ts 同名变量:区分「客户端真的走了」与「写失败」。
   let disconnectSource: 'client_close' | 'write_failed' | undefined;
@@ -100,8 +97,7 @@ export async function runOpenAiStream<E extends StreamEncoder>(
         msg: 'openai sse upstream drain grace expired after disconnect — destroying socket',
       });
       graceDestroyed = true;
-      // 见 claude/stream-handler.ts 同处:自伤归因,别把我们 destroy socket 造成的
-      // 半截 tool_use 记成上游截断(StreamContext.gatewayTruncatedUpstream)。
+      // 见 claude/stream-handler.ts 同处:自己 destroy 造成的半截 tool_use 别记成上游截断。
       ctx.gatewayTruncatedUpstream = true;
       try {
         upstreamData?.destroy?.();
@@ -142,8 +138,7 @@ export async function runOpenAiStream<E extends StreamEncoder>(
   let buffered: string[] = [];
   let streamStart = apiStart;
 
-  // 本地别名,与 claude/stream-handler.ts 同源。判据本体是 `StreamContext.hasContent()`
-  //(唯一定义点,见其头注释)——别把实现内联回来。
+  // 判据本体是 `StreamContext.hasContent()`(唯一定义点),别把实现内联回来。
   const hasContent = (): boolean => ctx.hasContent();
 
   const commit = (): void => {
@@ -360,11 +355,10 @@ export async function runOpenAiStream<E extends StreamEncoder>(
       downstream_status: status,
       ...logFields,
     });
-    // generateFinalEvents(false) 跑计费 hook(恰好一次)+ 关掉仍打开的 block
-    // (content_block_stop 等)。这些关块事件**必须**过 encoder 写出:Responses
-    // 编码器据此给 open output item 补 output_item.done,否则 Codex 收到悬空
-    // in_progress item(踩坑「Codex 只说 Responses」)。镜像 claude/stream-handler.ts。
-    // 未完成工具仍在 StreamContext 内缓存,从未发出 start,这里也不会替其补 stop。
+    // generateFinalEvents(false) 跑计费 hook(恰好一次)并关掉仍打开的 block。关块事件**必须**过
+    // encoder 写出:Responses 编码器据此补 output_item.done,否则 Codex 收到悬空 in_progress item
+    // (踩坑「Codex 只说 Responses」)。镜像 claude/stream-handler.ts。未完成工具从未发出 start,
+    // 这里也不替其补 stop。
     if (!aborted.value) {
       for (const ev of closeEvents) {
         let broke = false;
@@ -403,8 +397,7 @@ export async function runOpenAiStream<E extends StreamEncoder>(
     return { emptyResponse: true, emptyAttempts };
   }
 
-  // 正常终结:generateFinalEvents 跑计费 hook(恰好一次),其 SseEvent 过 encoder,
-  // 再由 protocol.finalTerminal 追加协议终止行(chat: usage+[DONE];responses: completed/incomplete)。
+  // 正常终结:generateFinalEvents 跑计费 hook(恰好一次)、过 encoder,再由 finalTerminal 追加终止行。
   if (!committed && !aborted.value) commit();
   const finalEvents = await ctx.generateFinalEvents();
   if (pingInterval) clearInterval(pingInterval);

@@ -1,65 +1,20 @@
 /**
- * Static guard: forbid all local-timezone Date APIs across the codebase.
+ * Static guard: forbid local-timezone Date APIs in `src/`.
  *
- * ## Motivation
+ * The proxy is region-agnostic: every timestamp on the wire must render the
+ * same wherever the server runs. Many `Date` accessors and formatters silently
+ * use the host timezone; a `toLocaleDateString` without `timeZone: 'UTC'` in
+ * `claude/websearch.ts` rendered search results a day off on US-region servers,
+ * invisible on a developer machine near UTC.
  *
- * This project is a region-agnostic API proxy: every timestamp on the wire
- * must render identically regardless of where the server runs. JavaScript's
- * `Date` object quietly pulls in the host's local timezone whenever you
- * call certain accessors or formatters — creating a silent, region-dependent
- * divergence that is invisible during development but corrupts the wire
- * format in production.
+ * Forbidden: local getters / setters, `toLocaleDateString` /
+ * `toLocaleTimeString`, `toDateString` / `toTimeString` (`BANNED_APIS` lists
+ * each with its replacement).
+ * Allowed: `Date.now()`, `new Date(...)`, `getTime()`, `toISOString()`,
+ * `Date.UTC()`, `getUTC*()` / `setUTC*()`.
  *
- * We hit exactly this bug in `claude/websearch.ts`, where a plain
- * `toLocaleDateString('en-US', ...)` call without `timeZone: 'UTC'` made web
- * search results render with a 1-day offset on US-region servers. The fix
- * was trivial (one option), but the failure mode was invisible on the
- * developer's machine because their timezone happened to match UTC modulo
- * the date boundary.
- *
- * This test is a **permanent filesystem-level guard** that fails the build
- * any time a new local-timezone Date API call sneaks into `src/`. It runs
- * as part of `pnpm test` and takes milliseconds.
- *
- * ## What's forbidden
- *
- * Any call to a `Date` API that implicitly uses the host's local timezone:
- *
- * - `.getDate()`, `.getMonth()`, `.getFullYear()`, `.getDay()`
- *   → use `.getUTCDate()`, `.getUTCMonth()`, `.getUTCFullYear()`, `.getUTCDay()`
- * - `.getHours()`, `.getMinutes()`, `.getSeconds()`, `.getMilliseconds()`
- *   → use `.getUTCHours()`, etc.
- * - `.setDate()`, `.setMonth()`, `.setFullYear()`, `.setHours()`,
- *   `.setMinutes()`, `.setSeconds()`, `.setMilliseconds()`
- *   → use the `setUTC*` counterparts, or construct with `Date.UTC()`
- * - `.toLocaleDateString(...)`, `.toLocaleString(...)`, `.toLocaleTimeString(...)`
- *   → use `.toISOString()` for machine-readable output, or pass
- *     `timeZone: 'UTC'` explicitly (only allowed in `ALLOWED_FILES`)
- * - `.toDateString()`, `.toTimeString()`
- *   → these format with the host's local timezone; use `.toISOString()`
- *
- * ## What's allowed (not forbidden)
- *
- * - `Date.now()` — returns UTC epoch ms, no timezone involved
- * - `new Date()`, `new Date(ms)`, `new Date(isoString)` — internal storage
- *   is UTC epoch; only output methods are timezone-sensitive
- * - `.getTime()`, `.valueOf()` — UTC epoch ms
- * - `.getTimezoneOffset()` — explicit timezone query, fine if the caller
- *   knows what they're doing
- * - `.toISOString()`, `.toJSON()` — always UTC (`Z` suffix)
- * - `Date.UTC(y, m, d, ...)` — explicit UTC constructor
- * - `.getUTC*()`, `.setUTC*()` — explicit UTC accessors
- *
- * ## Escape hatch
- *
- * If you genuinely need to call `toLocaleDateString` etc. with an explicit
- * `timeZone: 'UTC'` option for human-readable UTC formatting, add the file
- * path to `ALLOWED_FILES` below and document the reason in the target file.
- *
- * **Never add an escape for local-timezone usage.** If you think you need
- * local time, you probably need UTC with display-layer conversion — this
- * project is a region-agnostic API proxy and all timestamps on the wire
- * must be region-independent.
+ * Escape hatch: human-readable formatting with an explicit `timeZone: 'UTC'`
+ * goes in `ALLOWED_FILES`. Never add one for local time.
  */
 
 import fs from 'node:fs';
@@ -72,35 +27,21 @@ const __dirname = path.dirname(__filename);
 const SRC_ROOT = path.resolve(__dirname, '../../src');
 
 /**
- * Files that are explicitly allowed to call one specific banned API because
- * they render human-readable UTC strings (and have been reviewed to pass
- * `timeZone: 'UTC'` unconditionally).
- *
- * Format: `{ file: 'relative/path.ts', allow: Set<BannedApi> }`
- *
- * Do NOT add a file here without:
- *   1. A doc comment at the call site explaining why local-time behavior
- *      is not a risk.
- *   2. A unit test that exercises the call under multiple TZ overrides and
- *      asserts the output is region-independent.
+ * Files allowed one specific banned API: they render human-readable UTC and
+ * pass `timeZone: 'UTC'` unconditionally. Adding one requires a call-site
+ * comment and a unit test that asserts the same output under several TZ values.
  */
 const ALLOWED_FILES: Array<{ file: string; allow: Set<string> }> = [
   {
-    // formatPageAgeUTC in websearch.ts formats human-readable UTC strings
-    // with explicit `timeZone: 'UTC'`. Has a unit test that pins
-    // TZ=America/Los_Angeles and asserts region-independent output.
+    // formatPageAgeUTC: explicit `timeZone: 'UTC'`; its unit test pins TZ=America/Los_Angeles.
     file: 'claude/websearch.ts',
     allow: new Set(['toLocaleDateString']),
   },
 ];
 
 /**
- * Local-timezone Date APIs. Each entry is a regex that must match an
- * actual call site (method-call syntax or member access).
- *
- * Patterns are anchored to require a leading dot (method call) to avoid
- * false positives on unrelated identifiers (e.g. "getDate" inside a URL
- * or a string literal). A trailing `\(` confirms it's a function invocation.
+ * Local-timezone Date APIs. A leading dot and trailing `\(` limit matches to
+ * call sites, not unrelated identifiers.
  */
 const BANNED_APIS: Array<{ name: string; pattern: RegExp; suggestion: string }> = [
   // Local-time getters
@@ -130,7 +71,7 @@ const BANNED_APIS: Array<{ name: string; pattern: RegExp; suggestion: string }> 
     suggestion: 'use .setUTCMilliseconds()',
   },
 
-  // Local-time formatters (the bug that started this test)
+  // Local-time formatters
   {
     name: 'toLocaleDateString',
     pattern: /\.toLocaleDateString\s*\(/g,
@@ -141,9 +82,7 @@ const BANNED_APIS: Array<{ name: string; pattern: RegExp; suggestion: string }> 
     pattern: /\.toLocaleTimeString\s*\(/g,
     suggestion: "use .toISOString(), or pass { timeZone: 'UTC' }",
   },
-  // Note: toLocaleString is skipped because Number / Array / etc. also define
-  // it, and forbidding it would cause false positives on non-Date usage.
-  // The other Date formatters above are Date-exclusive.
+  // toLocaleString is skipped: Number / Array define it too (false positives).
 
   {
     name: 'toDateString',
@@ -172,17 +111,12 @@ function walkTsFiles(dir: string): string[] {
 }
 
 /**
- * Strip single-line and block comments from a TypeScript source string so
- * that our regex scan only sees code. We keep string literals intact — a
- * match inside a string literal is still a risk because it may be used as
- * a dynamic method name.
+ * Strip comments so the scan only sees code. String literals stay: a banned
+ * name there may still be a dynamic method name.
  */
 function stripComments(source: string): string {
-  // Remove /* ... */ (including multi-line) first.
   let out = source.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Remove // ... (but not inside strings — we accept slight false negatives
-  // on code like `const s = "//"` followed by a banned API on the same line,
-  // which is vanishingly rare in practice).
+  // A `"//"` string literal hides a banned call later on the same line (accepted).
   out = out.replace(/\/\/[^\n]*/g, '');
   return out;
 }
@@ -257,9 +191,7 @@ describe('static guard: no local-timezone Date APIs', () => {
   });
 
   it('test_allowed_files_still_exist', () => {
-    // Defensive: if someone renames or deletes an allowed file, the
-    // allowlist stops making sense — fail loudly rather than silently
-    // expanding the blast radius.
+    // A renamed or deleted allowed file leaves a stale allowlist entry.
     for (const entry of ALLOWED_FILES) {
       const abs = path.join(SRC_ROOT, entry.file);
       expect(

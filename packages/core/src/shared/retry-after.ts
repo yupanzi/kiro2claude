@@ -1,20 +1,12 @@
 /**
- * `Retry-After` header extraction for the token-refresh / GetUsageLimits error paths
- * (`kiro/token-manager.ts` → `KiroHttpError`). Conversation errors take a different
- * route: `RetryExecutor` parses Retry-After itself (`parseRetryAfter`) and
- * `classifyProviderError` (claude/error-mapper.ts) owns the downstream status mapping.
+ * `Retry-After` extraction for the token-refresh / GetUsageLimits error paths (`KiroHttpError`).
+ * Conversation errors use `RetryExecutor`'s `parseRetryAfter` + `classifyProviderError` instead.
  */
 
 /**
- * Extract the `Retry-After` header value from a response headers map.
- *
- * Tolerates the few shapes we encounter in practice: axios's lower-cased
- * header object, fetch's `Headers` interface, and plain `Record<string, _>`.
- * The value is returned **verbatim** as a string (RFC 9110 allows either
- * `delta-seconds` or `HTTP-date`); we do not parse or validate it. Callers
- * pass it through to the downstream `Retry-After` header unchanged.
- *
- * Returns `undefined` when the header is missing or empty.
+ * Extract `Retry-After` from axios / fetch `Headers` / plain-object headers.
+ * Returned verbatim (delta-seconds or HTTP-date, unvalidated) for passthrough;
+ * `undefined` when missing or empty.
  */
 export function extractRetryAfter(headers: unknown): string | undefined {
   if (!headers) return undefined;

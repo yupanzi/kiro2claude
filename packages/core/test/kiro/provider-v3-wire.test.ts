@@ -1,5 +1,5 @@
 /**
- * 上游请求按 kiro-cli V3(KAS)3.x 的形态发出。对话有两条 API,走哪条由上游下发的功能开关决定:
+ * 上游请求按 kiro-cli V3(KAS)的形态发出。对话有两条 API,走哪条由上游下发的功能开关决定:
  *   - CreateResponse:`POST /v1/responses`,头里带 origin / profile,不带 `amz-sdk-*`;
  *   - GenerateAssistantResponse:`POST /`,awsJson1_0,`KiroRuntimeService.*` target。
  * 真相源 `kiro/provider.ts`(路由与按请求变化的头)、`kiro/client-profile.ts`(静态头)、
@@ -97,7 +97,8 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
     expect(req.headers['x-amz-target']).toBe('KiroRuntimeService.GenerateAssistantResponse');
     expect(req.headers['user-agent']).toMatch(/^aws-sdk-js\/.* api\/kiroruntime#/);
     expect(req.headers['x-amzn-kiro-client-attribution']).toBe('kiro-cli');
-    expect(req.headers['x-amzn-kiro-mode-identifier']).toBe('vibe');
+    // 没有开关 = profile 录到的默认模式
+    expect(req.headers['x-amzn-kiro-mode-identifier']).toBe('default-v2');
     expect(req.headers['x-amzn-codewhisperer-optout']).toBe('true');
     expect(req.headers.connection).toBe('keep-alive');
     expect(req.headers.accept).toBe(false);
@@ -105,7 +106,7 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
     expect(req.headers['x-amzn-kiro-attempt']).toBe('1;max=3');
     expect(req.headers['amz-sdk-request']).toBe('attempt=1; max=3');
     expect(req.headers).not.toHaveProperty('x-amzn-kiro-profile');
-    expect(req.body).toMatchObject({ profileArn: ARN, agentMode: 'vibe' });
+    expect(req.body).toMatchObject({ profileArn: ARN, agentMode: 'default-v2' });
   });
 
   it('CreateResponse: /v1/responses, no target / amz-sdk headers, profileArn in header and body', async () => {
@@ -171,6 +172,35 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
     expect(sent[0].body.conversationState).toMatchObject({ agentTaskType: 'vibe' });
   });
 
+  it('the main CreateResponse flag alone stays on GAR, because the default mode is default-v2', async () => {
+    const { provider, sent } = makeProvider({
+      [featureConfigKey('create_response_api')]: 'create_response',
+    });
+    await provider.callApi(conversation());
+    expect(sent[0].url).toBe(`${HOST}/`);
+    expect(sent[0].headers['x-amzn-kiro-mode-identifier']).toBe('default-v2');
+  });
+
+  it('an explicit false v2 flag switches the main session back to vibe, on both APIs', async () => {
+    const gar = makeProvider({ [featureConfigKey('vibe_to_default_v2_routing_enabled')]: false });
+    await gar.provider.callApi(conversation());
+    expect(gar.sent[0].url).toBe(`${HOST}/`);
+    expect(gar.sent[0].headers['x-amzn-kiro-mode-identifier']).toBe('vibe');
+    expect(gar.sent[0].body.agentMode).toBe('vibe');
+
+    // vibe 不算 auxiliary:主开关一个就够
+    const cr = makeProvider({
+      [featureConfigKey('create_response_api')]: 'create_response',
+      [featureConfigKey('vibe_to_default_v2_routing_enabled')]: false,
+    });
+    await cr.provider.callApi(conversation());
+    expect(cr.sent[0].url).toBe(`${HOST}/v1/responses`);
+    expect(cr.sent[0].body.metadata).toMatchObject({
+      'kiro:agent_mode': 'vibe',
+      'kiro:mode_identifier': 'vibe',
+    });
+  });
+
   it('only the main session gets the switched mode: a subagent mode equal to the profile mode stays', async () => {
     const { provider, sent } = makeProvider({
       [featureConfigKey('vibe_to_default_v2_routing_enabled')]: true,
@@ -191,9 +221,11 @@ describe('upstream wire follows kiro-cli V3 (KAS)', () => {
     expect(req.headers['amz-sdk-request']).toBe('attempt=1; max=1');
     expect(req.headers).not.toHaveProperty('x-amzn-kiro-attempt');
 
+    // 开关请求失败 = KAS 的默认:GAR + profile 的默认模式
     const failed = makeProvider(new Error('boom'));
     await failed.provider.callApi(conversation());
     expect(failed.sent[0].url).toBe(`${HOST}/`);
+    expect(failed.sent[0].headers['x-amzn-kiro-mode-identifier']).toBe('default-v2');
   });
 
   it('CreateResponse errors reach the shared classifiers: bad signature is stripped and retried', async () => {

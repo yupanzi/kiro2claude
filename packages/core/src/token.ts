@@ -17,20 +17,14 @@ export interface CountTokensConfig {
 
 let countTokensConfig: CountTokensConfig | undefined;
 
-/** 初始化 count_tokens 配置（应在应用启动时调用一次） */
+/** 初始化 count_tokens 配置(启动时调用一次) */
 export function initCountTokensConfig(config: CountTokensConfig): void {
   countTokensConfig = config;
 }
 
-/**
- * 判断字符是否为非西文字符
- *
- * 西文字符包括 ASCII、拉丁字母扩展等
- * 返回 true 表示该字符是非西文字符（如中文、日文、韩文等）
- */
+/** 是否非西文字符(CJK 等);ASCII 与拉丁字母扩展算西文。 */
 function isNonWesternChar(c: string): boolean {
-  // for-of 遍历字符串产出的每个元素至少包含一个 code point，codePointAt(0) 永远有值；
-  // 这里用 `?? 0` 收敛掉类型层面的 undefined，0 落在 ASCII 区间，即使退化也返回 false（西文）
+  // `?? 0` 只为收敛类型;0 落在 ASCII,退化也判西文。
   const code = c.codePointAt(0) ?? 0;
   return !(
     (
@@ -45,12 +39,7 @@ function isNonWesternChar(c: string): boolean {
   );
 }
 
-/**
- * 计算文本的 token 数量
- *
- * 非西文字符每个计 4.0 个字符单位，西文字符每个计 1 个
- * 4 个字符单位 = 1 token
- */
+/** 估算文本 token 数:非西文字符计 4 个字符单位、西文计 1 个,4 单位 = 1 token。 */
 export function countTokens(text: string): number {
   let charUnits = 0;
   for (const c of text) {
@@ -109,11 +98,7 @@ async function callRemoteCountTokens(
   return response.data.input_tokens;
 }
 
-/**
- * 估算请求的输入 tokens
- *
- * 优先调用远程 API，失败时回退到本地计算
- */
+/** 估算请求的输入 tokens:优先远程 API,失败回退本地计算。 */
 export async function countAllTokens(
   model: string,
   system: SystemMessage[] | undefined,
@@ -132,7 +117,7 @@ export async function countAllTokens(
       );
       return tokens;
     } catch (e) {
-      // 远程 API 失败，回退到本地计算（保留原有回退语义，但补一条 warn 方便诊断）
+      // 远程失败,回退本地计算
       logger.warn(`Remote count_tokens failed, fallback to local: ${(e as Error).message}`);
     }
   }
@@ -168,9 +153,7 @@ function countAllTokensLocal(
     }
   }
 
-  // 工具定义
-  // 两个可选字段分别防护：countTokens 不接受 undefined（for-of 会炸），
-  // 且 JSON.stringify(undefined) 返回 undefined 而非字符串。
+  // 工具定义:可选字段分别防护(countTokens 不收 undefined,JSON.stringify(undefined) 不是字符串)
   if (tools) {
     for (const tool of tools) {
       total += countTokens(tool.name);

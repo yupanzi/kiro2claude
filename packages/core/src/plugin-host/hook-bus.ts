@@ -8,11 +8,9 @@ interface RegisteredHook {
 }
 
 /**
- * HookBus collects plugin-registered handlers and invokes them sequentially
- * during wire finalization, in registration order (= the loader's dependsOn
- * topological order). Sequential so that order is deterministic: for the same
- * extension namespace the later hook's write wins, and conflicting standard
- * field overrides are attributed in order.
+ * Runs plugin handlers sequentially at wire finalization, in registration order
+ * (= dependsOn topological order), so later writes to the same namespace win
+ * deterministically.
  */
 export class HookBus {
   readonly #usageFinish: RegisteredHook[] = [];
@@ -30,11 +28,8 @@ export class HookBus {
         const result = handler(event);
         if (result instanceof Promise) await result;
       } catch (err) {
-        // One plugin's failure must not break finalization: the upstream call
-        // already succeeded (and may be billed), so the wire must still ship.
-        // An uncaught throw here would 500 a billed request on the non-stream
-        // path and leave the SSE truncated (no message_stop) on the stream
-        // path. Log and continue to the next plugin instead of aborting.
+        // One plugin's failure must not break finalization: the upstream call may
+        // already be billed (a throw would 500 non-stream / truncate SSE). Log and continue.
         getLogger().warn({
           msg: 'usage-finish hook failed — skipping this plugin',
           plugin: pluginName,

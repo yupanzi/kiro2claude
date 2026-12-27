@@ -1,10 +1,7 @@
 /**
- * Token 管理模块
- *
- * 负责 kiro-cli device code flow 凭据的 token 过期检测和刷新。暴露
- * `SingleTokenManager` 管理单个凭据的生命周期：lazy refresh、并发互斥、
- * 刷新后写回同一个 SQLite 库。Token refresh 唯一路径是 AWS SSO OIDC
- * `CreateToken` API（camelCase Smithy wire format）。
+ * Token 管理:kiro-cli device code flow 凭据的过期检测和刷新。`SingleTokenManager` 管单个凭据的
+ * 生命周期:lazy refresh、并发互斥、刷新后写回同一个 SQLite 库。刷新唯一路径是 AWS SSO OIDC
+ * `CreateToken`(camelCase Smithy wire format)。
  */
 
 import axios from 'axios';
@@ -12,7 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type { Config } from '../model/config.js';
 import { getLogger, logger } from '../shared/logger.js';
 import { extractRetryAfter } from '../shared/retry-after.js';
-import { getKiroClientProfile } from './client-profile.js';
+import { getKiroClientProfile, OIDC_REFRESH_REQUEST, renderUaTemplate } from './client-profile.js';
 import type { KiroCredentials } from './model/credentials.js';
 import {
   credentialEffectiveApiRegion,
@@ -27,6 +24,7 @@ import {
   type SqliteCredentialSource,
   saveToSqlite,
 } from './sqlite-credentials.js';
+import { orderMembers, WIRE_MEMBERS, wireTransport } from './wire-order.js';
 
 // ---------------------------------------------------------------------------
 // Token 过期判定辅助函数
@@ -75,19 +73,12 @@ export class RefreshTokenInvalidError extends Error {
 }
 
 /**
- * 从 Kiro/AWS 上游收到的非 2xx HTTP 错误。
+ * 从 Kiro/AWS 上游收到的非 2xx HTTP 错误;status 是结构化字段,不必反解错误消息。由 `refreshToken`
+ * (OIDC `CreateToken`,不含 invalid_grant 永久失败)和 `getUsageLimits` 抛出。
  *
- * 把 status 作为结构化字段暴露给调用方，避免"反解自己打印的错误消息"那条
- * 脆弱路径。目前由两处抛出：`refreshToken`（AWS SSO OIDC `CreateToken`，不含
- * invalid_grant 永久失败）和 `getUsageLimits`（`codewhisperer.<region>.amazonaws.com`）。
- *
- * ## 源头不污染（source-doesn't-pollute）
- *
- * `.message` 是预定义的固定字符串（如 "Rate limited"），**不**拼接上游 body。
- * 上游原始内容走结构化字段 `upstreamBody`（仅给 logger 用，绝不进 wire-format
- * response），`Retry-After` 响应头走 `retryAfter`（原样字符串透传）。这避免了
- * 在 error mapper 端用 regex 反清洗 RequestId 等敏感字段——数据从一开始就没
- * 进入暴露路径。
+ * 源头不污染:`.message` 是固定字符串(如 "Rate limited"),**不**拼上游 body;上游原文走
+ * `upstreamBody`(只给 logger,绝不进 wire-format response),`Retry-After` 走 `retryAfter`(原样透传)。
+ * RequestId 等敏感字段从一开始就不进暴露路径,error mapper 不必反清洗。
  */
 export class KiroHttpError extends Error {
   constructor(
@@ -108,18 +99,14 @@ export class KiroHttpError extends Error {
 // ---------------------------------------------------------------------------
 
 /**
- * 按 region 解析 codewhispererruntime 非流式服务 host。
- *
- * kiro-cli 2.2.0 二进制里的 endpoint 表（`fig_api_client::endpoints`）：
+ * 按 region 解析 codewhispererruntime 非流式服务 host。kiro-cli 的 endpoint 表(`fig_api_client::endpoints`):
  *   - us-east-1      → `codewhisperer.us-east-1.amazonaws.com`
  *   - us-gov-east-1  → `q.us-gov-east-1.amazonaws.com`
  *   - us-gov-west-1  → `q.us-gov-west-1.amazonaws.com`
  *   - eu-central-1   → `q.eu-central-1.amazonaws.com`
  *
- * 表外的商业 region 按最保守的 `q.{region}` 兜底。
- *
- * 注意：streaming service（GenerateAssistantResponse / InvokeMCP）走
- * `runtime.{region}.kiro.dev`，和这里的 host 不同。
+ * 表外的商业 region 按最保守的 `q.{region}` 兜底。streaming service(GenerateAssistantResponse /
+ * InvokeMCP)走 `runtime.{region}.kiro.dev`,和这里不同。
  */
 function runtimeServiceHost(region: string): string {
   if (region === 'us-east-1') return `codewhisperer.${region}.amazonaws.com`;
@@ -131,11 +118,8 @@ function runtimeServiceHost(region: string): string {
 // ---------------------------------------------------------------------------
 
 /**
- * 刷新 Token（AWS SSO OIDC `CreateToken`）。
- *
- * 请求和响应体都必须是 **camelCase**（Smithy wire format）；snake_case 会
- * 让 AWS 返回 `401 invalid_client`，而且错误提示非常误导。详见
- * `test/kiro/model/token-refresh.test.ts` 的契约测试。
+ * 刷新 Token(AWS SSO OIDC `CreateToken`)。请求和响应体都必须是 **camelCase**(Smithy wire format);
+ * snake_case 会让 AWS 返回误导性的 `401 invalid_client`。契约测试 `test/kiro/model/token-refresh.test.ts`。
  */
 export async function refreshToken(
   credentials: KiroCredentials,
@@ -157,25 +141,35 @@ export async function refreshToken(
 
   const client = axios.create({ timeout: 60_000 });
 
-  const body: TokenRefreshRequest = {
-    clientId,
-    clientSecret,
-    refreshToken: credentials.refreshToken,
-    grantType: 'refresh_token',
-  };
+  const body = orderMembers<TokenRefreshRequest>(
+    {
+      clientId,
+      clientSecret,
+      refreshToken: credentials.refreshToken,
+      grantType: 'refresh_token',
+    },
+    WIRE_MEMBERS.createToken,
+  );
 
+  const ua = renderUaTemplate(OIDC_REFRESH_REQUEST.userAgent);
   const refreshHeaders: Record<string, string> = {
     'content-type': 'application/json',
+    'user-agent': ua,
+    'x-amz-user-agent': ua,
+    accept: '*/*',
+    'accept-encoding': 'gzip',
     host: `oidc.${region}.amazonaws.com`,
-    Connection: 'close',
   };
-  // OIDC 是**另一个服务**(AWS SSO OIDC,不是 Kiro):`max` 实测为 4、且不发 Kiro 自定义
-  // 头,两处理应不同。共用的只是 AWS SDK 通用的 `amz-sdk-*` 语法——共用 formatter 正是
-  // 为了让「差异只在参数里」,而不是靠两份手写字面量各自记住格式。
-  applyRetryHeaders(refreshHeaders, uuidv4(), 1, { maxAttempts: 4, kiroAttemptHeader: false });
+  // OIDC 是另一个服务(AWS SSO OIDC,不是 Kiro),不发 Kiro 自定义头;只共用 AWS SDK 的 `amz-sdk-*`
+  // 语法,所以复用同一个 formatter,差异只在参数里。
+  applyRetryHeaders(refreshHeaders, uuidv4(), 1, {
+    maxAttempts: OIDC_REFRESH_REQUEST.maxAttempts,
+    kiroAttemptHeader: false,
+  });
 
   const response = await client.post(refreshUrl, body, {
     headers: refreshHeaders,
+    transport: wireTransport(OIDC_REFRESH_REQUEST.headerOrder),
     validateStatus: () => true,
   });
 
@@ -242,19 +236,14 @@ export async function refreshToken(
 }
 
 /**
- * 拉取使用额度（纯透传上游）。
+ * 拉取使用额度(纯透传上游)。
  *
- * 照 kiro-cli 的 Rust 外壳在 `kiro-cli whoami` 里发的那一条:Smithy awsJson1_0
- * （POST / + x-amz-target）。KAS 自己也查额度,但走控制面
- * （`KiroControlPlaneBearerService`,`management.{region}.kiro.dev`）且不要邮箱;网关要把邮箱
- * 一并透传给 `/kiro/usage`,所以用外壳这条。GetUsageLimits 属于 codewhispererruntime
- * 非流式服务，endpoint 和对话不同：
- *   - 对话 → `runtime.{region}.kiro.dev`
- *   - runtime   → `codewhisperer.{region}.amazonaws.com`（us-east-1）
- *                  `q.{region}.amazonaws.com`（gov / eu 等）
+ * 照 kiro-cli Rust 外壳在 `kiro-cli whoami` 里发的那一条:Smithy awsJson1_0(POST / + x-amz-target)。
+ * KAS 也查额度,但走控制面(`KiroControlPlaneBearerService`,`management.{region}.kiro.dev`)且不要邮箱;
+ * 网关要把邮箱透传给 `/kiro/usage`,所以用外壳这条。它属于 codewhispererruntime 非流式服务,host 见
+ * `runtimeServiceHost`(对话走 `runtime.{region}.kiro.dev`)。
  *
- * `isEmailRequired=true` 让上游在 userInfo 里返回真实邮箱——不设
- * 此参数时上游一律把 userInfo.email 置为 null（最小化 PII 默认）。
+ * `isEmailRequired=true` 让上游在 userInfo 里返回真实邮箱;不设时 userInfo.email 一律为 null。
  */
 export async function getUsageLimits(
   credentials: KiroCredentials,
@@ -267,12 +256,10 @@ export async function getUsageLimits(
   const host = runtimeServiceHost(region);
 
   const { url, headers, transport } = operationRequest('getUsageLimits', host, token);
-  // 网关单次调用(不重试),头仍照抄 kiro-cli 声明的 `max=3`。⚠ 本端点没有
-  // `x-amzn-kiro-attempt` 的抓包证据,故不发:补一个没抓到过的头等于凭空改画像。
-  // 该路径**故意**不走 RetryExecutor:它抛 ProviderError,而 `/kiro/usage` 与
-  // plugin capability 都按 KiroHttpError 分流(见 routes/kiro.ts translateUsageError),
-  // 且 executor 的 body 分类器是按 messages 端点的错误体设计的。要统一得连错误语义
-  // 一起迁,那是独立的一次改动,不是这里顺手能带的。
+  // 单次调用(不重试),头仍照抄 kiro-cli 声明的 `max=3`;本端点没有 `x-amzn-kiro-attempt` 的抓包证据,
+  // 故不发。**故意**不走 RetryExecutor:它抛 ProviderError,而 `/kiro/usage` 与 plugin capability 都按
+  // KiroHttpError 分流(routes/kiro.ts `translateUsageError`),executor 的 body 分类器也是按 messages
+  // 端点的错误体设计的;要统一得连错误语义一起迁。
   applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS.getUsageLimits);
 
   // kiro-cli 把同一组参数同时放在 query string 和 body 里,顺序也相同。
@@ -354,11 +341,8 @@ export interface CallContext {
 }
 
 /**
- * 单凭据 Token 管理器。
- *
- * 职责被刻意收窄到「一个 kiro-cli 凭据的生命周期」：过期时 lazy refresh、
- * 通过 `AsyncMutex` 双检锁避免并发刷新、刷新成功后把新凭据写回原 SQLite
- * 库（保持和 kiro-cli 的字段完全兼容，kiro-cli 下次启动能直接用）。
+ * 单凭据 Token 管理器,职责只到「一个 kiro-cli 凭据的生命周期」:过期时 lazy refresh、`AsyncMutex`
+ * 双检锁避免并发刷新、刷新成功后写回原 SQLite 库(字段与 kiro-cli 兼容,kiro-cli 下次启动能直接用)。
  */
 export class SingleTokenManager {
   private _config: Config;
@@ -378,12 +362,7 @@ export class SingleTokenManager {
     return this._config;
   }
 
-  /**
-   * 获取一次 API 调用的上下文。
-   *
-   * 如果 token 已过期或即将过期，会触发一次 lazy refresh；通过
-   * AsyncMutex 双检锁避免并发场景下的重复刷新。
-   */
+  /** 获取一次 API 调用的上下文;token 已过期或即将过期时 lazy refresh(双检锁防重复刷新)。 */
   async acquireContext(): Promise<CallContext> {
     const log = getLogger();
     const needsRefresh =
@@ -415,9 +394,7 @@ export class SingleTokenManager {
     return { credentials: { ...this._credentials }, token };
   }
 
-  /**
-   * 无条件强制刷新 Token（provider 在 401 路径下调用）。
-   */
+  /** 强制刷新 Token(executor 的 401 路径调用)。 */
   async forceRefreshToken(): Promise<void> {
     const log = getLogger();
     const start = Date.now();
@@ -425,11 +402,10 @@ export class SingleTokenManager {
     const staleToken = this._credentials.accessToken;
     const release = await this._refreshLock.acquire();
     try {
-      // De-dup the thundering herd: when N concurrent requests all hit 401 on the
-      // same stale bearer, the first one through the lock rotates the token; the
-      // rest find it already changed and skip. Otherwise each would run a full
-      // OIDC CreateToken + SQLite writeback, which wastes latency and can itself
-      // trip OIDC rate limits / invalidate a token another holder is mid-using.
+      // De-dup the thundering herd: of N requests that hit 401 on the same stale
+      // bearer, the first through the lock rotates it and the rest skip. Otherwise
+      // each would run CreateToken + SQLite writeback, adding latency and risking
+      // OIDC rate limits / invalidating a token another holder is using.
       if (this._credentials.accessToken !== staleToken) {
         log.debug('Token already force-refreshed by another request, skipping');
         return;
@@ -441,12 +417,7 @@ export class SingleTokenManager {
     log.info({ msg: 'token force-refreshed', duration_ms: Date.now() - start });
   }
 
-  /**
-   * 拉取当前凭据的使用额度。
-   *
-   * 内部会先确保 token 新鲜，再调用顶层 `getUsageLimits`。上游响应
-   * 原样返回，不做业务加工。
-   */
+  /** 拉取当前凭据的使用额度:先确保 token 新鲜,上游响应原样返回。 */
   async getUsageLimits(): Promise<UsageLimitsResponse> {
     const ctx = await this.acquireContext();
     return await getUsageLimits(ctx.credentials, this._config, ctx.token);
@@ -457,12 +428,11 @@ export class SingleTokenManager {
   // ========================================================================
 
   /**
-   * 执行一次 token 刷新；刷新失败时带一次 stale-token 重试。
+   * 执行一次 token 刷新;失败时带一次 stale-token 重试。
    *
-   * 第一次刷新若返回 400/401(包括 invalid_grant)，可能是 kiro-cli 再次登录
-   * 旋转了凭据。从 SQLite 重读一次；永久失败只能用确已更新的凭据恢复，不能
-   * 重试同一个失效 refresh token。必须在持有 `_refreshLock` 时调用，且验证
-   * 成功前不得替换内存凭据或持久化源。
+   * 400/401(含 invalid_grant)可能是 kiro-cli 再次登录旋转了凭据:从 SQLite 重读一次;永久失败只能用
+   * 确已更新的凭据恢复,不能重试同一个失效 refresh token。必须持有 `_refreshLock` 调用,验证成功前
+   * 不得替换内存凭据或持久化源。
    */
   private async doRefresh(): Promise<void> {
     let newCreds: KiroCredentials;
@@ -492,12 +462,9 @@ export class SingleTokenManager {
   }
 
   /**
-   * 判断一次刷新失败是否该触发 SQLite 重读重试。
-   *
-   * 400/401 通常意味着 refresh token 在 OIDC 端已经被作废——常见于另一
-   * 台机器或本机的 kiro-cli 在此期间重新走了一次 device flow 刷新出了
-   * 新的 refresh token。`RefreshTokenInvalidError` 只说明内存中的 token 失效，
-   * 不代表 SQLite 里的新登录也失效；是否允许重试由重读后的凭据变化决定。
+   * 刷新失败是否该触发 SQLite 重读重试。400/401 通常是 refresh token 在 OIDC 端已被作废(期间 kiro-cli
+   * 重新走了 device flow)。`RefreshTokenInvalidError` 只说明内存中的 token 失效,不代表 SQLite 里的新登录
+   * 也失效;是否重试由重读后的凭据变化决定。
    */
   private shouldRetryFromSqlite(error: unknown): boolean {
     return (
@@ -544,10 +511,7 @@ export class SingleTokenManager {
   }
 
   /**
-   * 把刷新后的凭据写回 SQLite。
-   *
-   * 写回失败只打 warn，不向上抛——刷新本身已经在内存里成功，下一次
-   * 请求仍然能用到新 token；持久化失败只影响进程重启后的状态。
+   * 把刷新后的凭据写回 SQLite。失败只打 warn、不上抛:内存里已刷新成功,只影响进程重启后的状态。
    */
   private persistRefreshedCredentials(): void {
     try {

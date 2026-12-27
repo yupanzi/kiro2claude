@@ -123,10 +123,9 @@ export type StandardUsageField =
   | 'cache_read_input_tokens';
 
 /**
- * Gateway path that produced this finalization. Deliberately a single-member
- * union today ('http-direct' is the only path) — kept as a reserved extension
- * seam so a future alternate transport can be added as a non-breaking minor
- * bump. Do not delete just because it currently has one member.
+ * Gateway path that produced this finalization. A single-member union on
+ * purpose: a reserved seam so another transport can be added as a non-breaking
+ * minor bump. Do not delete it for having one member.
  */
 export type UsageFinishSource = 'http-direct';
 
@@ -227,10 +226,9 @@ export function isValidPlugin(value: unknown): value is KiroPlugin {
     typeof v.version === 'string' &&
     typeof v.apiVersion === 'string' &&
     typeof v.register === 'function' &&
-    // dependsOn (optional) must be a string[]; a malformed non-array (e.g. a
-    // hand-written manifest with dependsOn: 'foo') would otherwise be iterated
-    // character-by-character by the loader's topoSort, silently mis-ordering
-    // load instead of being rejected here at discovery time.
+    // dependsOn (optional) must be a string[]: a non-array (e.g. dependsOn: 'foo')
+    // would be iterated character-by-character by topoSort, silently mis-ordering
+    // load instead of being rejected at discovery.
     (v.dependsOn === undefined ||
       (Array.isArray(v.dependsOn) && v.dependsOn.every((d) => typeof d === 'string')))
   );

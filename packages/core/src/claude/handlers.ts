@@ -77,9 +77,8 @@ export function createPostMessages(deps: PostMessagesDeps) {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const log = getLogger();
 
-    // Runtime-validate the request body via zod. The schema transform also
-    // normalizes `system` (string → [{text}]) and `thinking` (type + display only;
-    // budget_tokens is not supported and dropped).
+    // zod validation; the transform also normalizes `system` (string → [{text}])
+    // and `thinking` (type + display only).
     const parseResult = messagesRequestSchema.safeParse(request.body);
     if (!parseResult.success) {
       const errorMessage = formatRequestError(parseResult.error);
@@ -89,9 +88,7 @@ export function createPostMessages(deps: PostMessagesDeps) {
     }
     const payload: MessagesRequest = parseResult.data;
 
-    // Request shape, computed once: shared by the access log and the (rare)
-    // empty-stream capture below so the two can't drift and system_length is
-    // not reduced twice.
+    // Request shape, shared by the access log and the empty-stream capture below.
     const requestMeta = {
       stream: payload.stream ?? false,
       max_tokens: payload.max_tokens,
@@ -105,7 +102,6 @@ export function createPostMessages(deps: PostMessagesDeps) {
 
     const provider = deps.kiroProvider;
 
-    // Override thinking from model name
     overrideThinkingFromModelName(payload);
 
     // 模型校验要先于 WebSearch 分支:它不走 convertRequest,表外的模型名带上 web_search 会拿到 200。
@@ -115,7 +111,6 @@ export function createPostMessages(deps: PostMessagesDeps) {
       return;
     }
 
-    // Check for WebSearch request
     if (hasWebSearchTool(payload)) {
       log.info('WebSearch tool detected, routing to WebSearch handler');
       const inputTokens = await countAllTokens(
@@ -127,14 +122,13 @@ export function createPostMessages(deps: PostMessagesDeps) {
       return handleWebsearchRequest(provider, payload, inputTokens, reply);
     }
 
-    // 泄漏工具调用文本救援：响应侧检测 + 请求侧历史去污染共用同一注册表。
-    // 请求未带任何工具时无从救援（工具名门禁永不放行），直接关闭省开销。
+    // 泄漏工具调用文本救援：响应侧检测与请求侧历史去污染共用同一注册表。
+    // 请求没带工具时无从救援（工具名门禁永不放行），直接关闭。
     const rescueRegistry =
       deps.toolCallTextRescue && payload.tools && payload.tools.length > 0
         ? buildToolTextRegistry(payload.tools)
         : undefined;
 
-    // Convert request
     let conversionResult: ConversionResult;
     const agentId = request.headers['x-claude-code-agent-id'];
     try {
@@ -154,7 +148,6 @@ export function createPostMessages(deps: PostMessagesDeps) {
       throw e;
     }
 
-    // Build Kiro request
     const kiroRequest = toKiroRequest(conversionResult);
 
     log.debug({
@@ -163,7 +156,6 @@ export function createPostMessages(deps: PostMessagesDeps) {
       tool_name_mappings: conversionResult.toolNameMap.size,
     });
 
-    // Estimate input tokens
     const inputTokens = await countAllTokens(
       payload.model,
       payload.system,
@@ -203,8 +195,7 @@ export function createPostMessages(deps: PostMessagesDeps) {
       );
     }
 
-    // 诊断抓包:重试耗尽仍空(确定性空流)时,落盘原始 Claude 请求体供事后定位
-    // 根因。仅在 KIRO2CLAUDE_CAPTURE_EMPTY_DIR 配置后启用,默认不抓。
+    // 诊断抓包:重试耗尽仍空时落盘原始请求体(仅在配置 KIRO2CLAUDE_CAPTURE_EMPTY_DIR 后)。
     if (result.emptyResponse && deps.captureEmptyDir) {
       captureEmptyRequest(deps.captureEmptyDir, {
         reqId: getRequestContext()?.reqId,

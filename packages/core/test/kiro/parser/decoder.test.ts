@@ -11,7 +11,6 @@ describe('EventStreamDecoder', () => {
   it('test_decoder_insufficient_data', () => {
     const decoder = new EventStreamDecoder();
     decoder.feed(Buffer.alloc(10));
-    // decode() returns undefined when data is insufficient
     const result = decoder.decode();
     expect(result).toBeUndefined();
   });

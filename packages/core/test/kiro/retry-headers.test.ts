@@ -82,7 +82,6 @@ describe('kiro-cli 重试头', () => {
     await executor.execute(makeRequest());
 
     expect(sent).toHaveLength(2);
-    // 同一逻辑调用 —— invocation-id 必须复用,否则上游无从知道这是同一次调用的重试
     expect(sent[1]['amz-sdk-invocation-id']).toBe(sent[0]['amz-sdk-invocation-id']);
     expect(sent[1]['x-amzn-kiro-attempt']).toBe('2;max=3');
     expect(sent[1]['amz-sdk-request']).toMatch(/^ttl=\d{8}T\d{6}Z; attempt=2; max=3$/);
@@ -138,8 +137,8 @@ describe('不走 executor 的端点:差异只在参数里', () => {
       path.resolve(__dirname, '../../src/kiro/token-manager.ts'),
       'utf-8',
     );
-    // 手写 `'amz-sdk-request': 'attempt=1; max=N'` 是这次收敛掉的形态:两处各记一遍
-    // 格式,上游改语法(如 2.21.1 加 ttl)时必然只改到一处。
+    // 手写 `'amz-sdk-request': 'attempt=1; max=N'` 等于两处各记一遍格式,
+    // 上游改语法(如加 ttl)时只会改到一处。
     expect(src).not.toMatch(/['"]amz-sdk-request['"]\s*:/);
     expect(src).toMatch(/applyRetryHeaders\(/);
   });

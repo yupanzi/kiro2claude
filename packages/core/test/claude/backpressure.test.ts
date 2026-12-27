@@ -1,22 +1,14 @@
 /**
  * Backpressure tests: `write()` returning `false` is flow control, NOT a disconnect.
  *
- * `stream.write()` returns `false` when the socket's internal buffer is above
- * highWaterMark — "wait for 'drain' before writing more". The socket is healthy.
- * A `safeWrite` that returns that value straight through makes every caller read
- * "buffer full" as "client disconnected": the read loop stops forwarding to a
- * live client, the terminal path drops `message_stop`, the upstream is still
- * drained to EOF (full billing), and the log blames the client.
+ * `false` means "buffer above highWaterMark, wait for 'drain'" on a healthy socket.
+ * Read as a disconnect, forwarding stops, `message_stop` is dropped, the upstream
+ * still drains (full billing) and the log blames the client. Only large byte
+ * volumes fill the buffer, so it hits the most expensive responses: misclassified
+ * streams had ~10× the `output_tokens` of real disconnects and none under two
+ * minutes, versus a ~3s median for real ones.
  *
- * Because only a *large number of bytes* fills that buffer, the misread hits
- * exactly the longest and most expensive responses. In production the
- * misclassified streams had an order of magnitude more `output_tokens` than real
- * disconnects and not one was shorter than two minutes, while real disconnects
- * had a median duration of ~3s — byte-driven vs time-driven, which is what ruled
- * out "the user pressed Ctrl-C".
- *
- * Guarded here from both sides: backpressure must NOT be read as a disconnect,
- * and a genuine dead socket must STILL be read as one.
+ * Guarded from both sides: backpressure is not a disconnect; a dead socket still is.
  */
 
 import { EventEmitter } from 'node:events';
@@ -178,7 +170,7 @@ describe('stream handler under backpressure', () => {
         0,
       );
 
-      // ★ 核心断言:响应必须完整收尾。修复前 aborted 被置位 → 终结事件全丢。
+      // 响应必须完整收尾(把背压当断连会置位 aborted,终结事件全丢)。
       expect(socket.body).toContain('event: message_start');
       expect(socket.body).toContain('hello ');
       expect(socket.body).toContain('world');
@@ -195,8 +187,7 @@ describe('stream handler under backpressure', () => {
   });
 
   it('still stops forwarding when the socket genuinely dies mid-stream', async () => {
-    // 反向守卫:上面的修复只放过背压。write 真的抛错(EPIPE)时必须仍判断连,
-    // 否则这次改动会把真故障一起吞掉。
+    // 反向守卫:只放过背压。write 真的抛错(EPIPE)时仍判断连,否则真故障一起被吞掉。
     const socket = new FakeSocket();
     socket.throwAfter = 1; // 第 1 次写成功(commit 冲刷),之后全抛
     await handleStreamRequest(

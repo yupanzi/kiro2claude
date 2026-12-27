@@ -2,13 +2,12 @@
 # ─────────────────────────────────────────────────────────────
 # kiro2claude × Claude Code CLI 兼容性测试套件
 #
-# 通过 Docker 运行真实的 Claude Code CLI,经 kiro2claude 网关
-# 完成端到端调用,覆盖 4 大类场景:
+# 在 Docker 里跑真实的 Claude Code CLI,经 kiro2claude 网关端到端调用,覆盖:
 #   - 非流式 JSON 输出
 #   - stream-json + verbose 流式
 #   - 工具使用 (--allowedTools Read + 挂载 workspace)
 #   - 多模型矩阵 (sonnet-5.5 / haiku-5.5 / gpt-5.6-sol / amazon-ergo;默认模型 opus-5.5 由 01-03 覆盖)
-# 加一个 00-version sanity check 验证镜像版本号一致。
+# 外加 00-version 校验镜像版本号一致。
 #
 # 用法见 ./test.sh --help
 # ─────────────────────────────────────────────────────────────
@@ -137,7 +136,7 @@ check_deps() {
     docker info >/dev/null 2>&1 || fatal "docker daemon 未运行"
 }
 
-# ── 网关 probe (智能检测 + 失败立即报错) ─────────────────────
+# ── 网关 probe (失败立即报错) ───────────────────────────────
 
 PROBE_URL=""
 CONTAINER_BASE_URL=""
@@ -206,8 +205,7 @@ image_exists() {
 build_image_if_needed() {
     if $FORCE_BUILD || ! image_exists; then
         local build_args=(--build-arg "CLAUDE_CODE_VERSION=${CC_VERSION}" -t "$TEST_IMAGE_TAG")
-        # latest 模式下 build-arg 字符串不变,docker layer cache 会命中,实际 npm install 不会重拉
-        # 必须 --pull --no-cache 强制重做 RUN 层,真正同步到 npm latest
+        # latest 模式下 build-arg 不变会命中 layer cache、不重拉 npm 包,需 --pull --no-cache
         if [[ "$CC_VERSION" == "latest" ]]; then
             build_args+=(--pull --no-cache)
             log_info "latest 模式: 自动加 --pull --no-cache 强制拉新"
@@ -220,7 +218,7 @@ build_image_if_needed() {
     fi
 }
 
-# ── 生命周期清理 (用户的核心要求: 不遗漏垃圾) ────────────────
+# ── 生命周期清理 (不留残留) ─────────────────────────────────
 
 WORKSPACE_TEMPDIRS=()
 STDERR_TEMPFILES=()
@@ -306,8 +304,7 @@ case_00_version() {
     local start_ts end_ts dur stderr_file out rc=0 detected_ver
     start_ts=$(date +%s)
 
-    # claude --version 输出本身就是 build 后真实安装版本号的 ground truth
-    # —— 抽取它即可,不必再读 /etc/cc-version (会多一次 container 启动)
+    # claude --version 即实际安装的版本,不必再读 /etc/cc-version (省一次容器启动)
     out=$(run_in_container "$name" stderr_file -- \
         --entrypoint claude "$TEST_IMAGE_TAG" --version) || rc=$?
 
@@ -339,8 +336,7 @@ case_00_version() {
 
 assert_ping_json() {
     local out="$1" name="$2" dur="$3"
-    # 语义断言: 剥掉标点和空白后大小写归一, 严格等于 "PONG"
-    # 避免 substring 假阳性 (如 "PONG-like ping failed" 也含 PONG)
+    # 剥掉标点和空白、大小写归一后严格等于 "PONG",避免 substring 假阳性
     if ! jq -e '(.result // "" | ascii_upcase | gsub("[[:punct:][:space:]]"; "")) == "PONG"' <<< "$out" >/dev/null 2>&1; then
         fail_result "$name" "$dur" "result 经标点/空白归一后 ≠ PONG"
         log_dim "result: $(jq -r '.result // "<null>"' <<< "$out" 2>/dev/null | head -c 200)"
@@ -443,8 +439,7 @@ case_02_stream() {
         return 1
     fi
 
-    # 语义断言: 重组 text_delta 拼接的文本必须包含 1, 2, 3 全部三个数字
-    # (顺序+其它字符不强求, 但 1/2/3 必须都出现)
+    # text_delta 拼接的文本必须包含 1、2、3 三个数字 (不要求顺序与其它字符)
     local reconstructed
     reconstructed=$(jq -rj 'select(.event.delta.type? == "text_delta") | .event.delta.text' <<< "$out" 2>/dev/null || echo "")
     if ! { [[ "$reconstructed" == *"1"* ]] && [[ "$reconstructed" == *"2"* ]] && [[ "$reconstructed" == *"3"* ]]; }; then
@@ -453,7 +448,7 @@ case_02_stream() {
         return 1
     fi
 
-    # 一致性: 重组文本应等于末行 result 字段 (网关 SSE 转译没丢字符的强证据)
+    # 拼接文本应等于末行 result 字段 (证明网关 SSE 转译没丢字符)
     local final_result
     final_result=$(jq -r '.result // ""' <<< "$last_summary" 2>/dev/null)
     if [[ "$reconstructed" != "$final_result" ]]; then
@@ -504,8 +499,7 @@ case_03_tool_use() {
         return 1
     fi
 
-    # 严格语义: result 必须确切等于文件内容 "purplemonkey"
-    # (剥标点空白后大小写归一, 不接受嵌入在解释性文字里)
+    # result 剥标点空白、大小写归一后必须等于文件内容 "purplemonkey" (不接受嵌在解释文字里)
     if ! jq -e '(.result // "" | ascii_upcase | gsub("[[:punct:][:space:]]"; "")) == "PURPLEMONKEY"' <<< "$out" >/dev/null 2>&1; then
         fail_result "$name" "$dur" "result ≠ 'purplemonkey' (Read 工具回环可能断了)"
         log_dim "result: $(jq -r '.result // "<null>"' <<< "$out" 2>/dev/null | head -c 200)"
@@ -513,8 +507,7 @@ case_03_tool_use() {
         return 1
     fi
 
-    # tool 回环强证据: num_turns >= 2 表示 CC 至少做了一次 tool_use → tool_result → final
-    # 仅 1 轮意味着上游直接吐 final 文本, 说明 Read 工具没被调用
+    # num_turns >= 2 才说明 CC 做过 tool_use → tool_result → final;仅 1 轮即 Read 没被调用
     if ! jq -e '.num_turns >= 2' <<< "$out" >/dev/null 2>&1; then
         fail_result "$name" "$dur" "num_turns < 2 — Read 工具没被调用过 (CC 可能 hallucinate 了答案)"
         log_dim "num_turns=$(jq -r '.num_turns' <<< "$out"), permission_denials=$(jq -c '.permission_denials' <<< "$out")"

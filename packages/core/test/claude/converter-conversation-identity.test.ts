@@ -1,7 +1,7 @@
 /**
- * 客户端会话 → kiro-cli V3(KAS)会话身份(2.23.1 抓包):conversationId 一个会话一个(`sess_`);
+ * 客户端会话 → kiro-cli V3(KAS)会话身份:conversationId 一个会话一个(`sess_`);
  * agentContinuationId 一个用户轮次一个、轮内工具往返不变;subagent 是独立会话,
- * rootConversationId 指向父会话、agentMode 换成子 agent 的;不知道会话时每请求随机。
+ * rootConversationId 指向父会话、agentMode 换成子 agent 的;客户端没声明会话时由对话开头派生。
  */
 
 import type { AxiosResponse } from 'axios';
@@ -22,13 +22,14 @@ const SESSION_UUID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b';
 
 function identity(
   messages: MessagesRequest['messages'],
-  opts: { session?: ClientSession; userId?: string; agentId?: string } = {},
+  opts: { session?: ClientSession; userId?: string; agentId?: string; system?: string } = {},
 ) {
   const result = convertRequest(
     {
       model: 'claude-opus-5-5',
       max_tokens: 1024,
       messages,
+      ...(opts.system !== undefined ? { system: [{ text: opts.system }] } : {}),
       ...(opts.userId ? { metadata: { user_id: opts.userId } } : {}),
     },
     { session: opts.session, claudeCodeAgentId: opts.agentId },
@@ -123,7 +124,7 @@ describe('conversation identity', () => {
   });
 
   it('maps Claude Code subagents (x-claude-code-agent-id) like KAS subagent sessions', () => {
-    // Claude Code 2.1.280 实测:subagent 与主线程共用 metadata.user_id 的 session,只多带
+    // Claude Code 的 subagent 与主线程共用 metadata.user_id 的 session,只多带
     // x-claude-code-agent-id(同一 subagent 的多个请求值不变,主线程不带)
     const userId = `user_x_account__session_${SESSION_UUID}`;
     const main = identity(loop1, { userId });
@@ -145,11 +146,50 @@ describe('conversation identity', () => {
     );
   });
 
-  it('stays random per request when no session is known', () => {
-    const a = identity(loop1);
-    const b = identity(loop1);
-    expect(a.conversationId).not.toBe(b.conversationId);
-    expect(a.acid).not.toBe(b.acid);
+  it('derives the session from the opening when the client declares none (random ids price every GPT turn cold)', () => {
+    const a = identity(turn1, { system: 'You are terse.' });
+    const b = identity(loop1, { system: 'You are terse.' });
+    const c = identity(turn2, { system: 'You are terse.' });
+    expect(a.conversationId).toMatch(/^sess_/);
+    expect(a.rootConversationId).toBe(a.conversationId);
+    expect(b.conversationId).toBe(a.conversationId);
+    expect(c.conversationId).toBe(a.conversationId);
+    // 轮次规则与声明了会话时相同
+    expect(b.acid).toBe(a.acid);
+    expect(c.acid).not.toBe(a.acid);
+    expect(a.agentMode).toBeUndefined();
+  });
+
+  it('gives a different opening (system or first user message) a different session', () => {
+    const base = identity(turn1, { system: 'You are terse.' });
+    expect(identity(turn1, { system: 'You are verbose.' }).conversationId).not.toBe(
+      base.conversationId,
+    );
+    expect(
+      identity([{ role: 'user', content: 'build something else' }], { system: 'You are terse.' })
+        .conversationId,
+    ).not.toBe(base.conversationId);
+  });
+
+  it('keys the opening on text only, so moving cache_control markers keeps the session', () => {
+    const plain = identity([{ role: 'user', content: [{ type: 'text', text: 'build it' }] }]);
+    const marked = identity([
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'build it', cache_control: { type: 'ephemeral' } }],
+      },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'next' },
+    ]);
+    expect(marked.conversationId).toBe(plain.conversationId);
+    expect(identity([{ role: 'user', content: 'build it' }]).conversationId).toBe(
+      plain.conversationId,
+    );
+  });
+
+  it('prefers a declared session over the opening', () => {
+    expect(identity(turn1, { session }).conversationId).toBe(deriveConversationId('thread-a'));
+    expect(identity(turn1).conversationId).not.toBe(deriveConversationId('thread-a'));
   });
 });
 

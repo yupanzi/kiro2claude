@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { prepareWorkspace, verifyWorkspace } from './_conversation-workspace.mjs';
 
 const port = Number(process.env.K2C_CONVERSATION_PORT ?? 18941);
-const reportDir = resolve(process.env.K2C_CONVERSATION_REPORT_DIR ?? 'test-results/conversation-integrity-2026-09-07');
+const reportDir = resolve(process.env.K2C_CONVERSATION_REPORT_DIR ?? 'test-results/conversation-integrity');
 const image = process.env.K2C_PROBE_CODEX_IMAGE ?? 'kiro2claude-codex:validation-latest';
 const effort = process.env.K2C_CONVERSATION_EFFORT;
 const scenarios = process.env.K2C_CONVERSATION_CASES?.split(',') ?? [

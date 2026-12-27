@@ -17,7 +17,7 @@ import {
 } from './_live-coding-workspace.mjs';
 
 const port = Number(process.env.K2C_CONVERSATION_PORT ?? 18943);
-const reportDir = resolve(process.env.K2C_CODING_REPORT_DIR ?? 'test-results/live-coding-integrity-2026-09-07');
+const reportDir = resolve(process.env.K2C_CODING_REPORT_DIR ?? 'test-results/live-coding-integrity');
 const image = process.env.K2C_PROBE_CODEX_IMAGE ?? 'kiro2claude-codex:validation-latest';
 const scenarios = process.env.K2C_CODING_CASES?.split(',') ?? ['live-baseline', 'live-mixed'];
 if (scenarios.length > 2 || scenarios.some((scenario) => !['live-baseline', 'live-mixed'].includes(scenario))) {

@@ -11,7 +11,7 @@
  *
  * 与 `scripts/capture-kiro-cli.sh` 互补：那个只抓**静态**请求形态（并据此生成
  * fixture），这个能驱动 kiro-cli **真的执行某个工具**、以及**注入错误状态码**，
- * 抓的是行为而非形态。手工跑，不进 CI（文件名不匹配 `*.test.ts`，vitest 不收）。
+ * 抓的是行为而非形态。
  *
  * ## 用法
  *
@@ -47,9 +47,7 @@ import {
 /**
  * 落盘前的脱敏,口径同 `scripts/capture-kiro-cli.sh`:
  * `authorization` / `host` 直接丢弃,profile ARN 替换成零账号占位符。
- *
- * ★ 不是可选项:`raw.json` 的**全部用途**就是被人打开、复制、贴进 issue 或提交历史,
- * 而它记的是真实凭据下的真实请求。抓包脚本早就这么做了,这个探针漏了同一道。
+ * 不可省:`raw.json` 记的是真实凭据下的真实请求,迟早会被打开、复制、贴进 issue 或提交历史。
  */
 const REDACTED_ARN = 'arn:aws:codewhisperer:us-east-1:000000000000:profile/REDACTED';
 

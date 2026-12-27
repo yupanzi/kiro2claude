@@ -1,22 +1,21 @@
 /**
  * Codex multi-agent v2 **生命周期**闭环:真实网关 + 真实 Codex CLI,假 provider,不计费。
  *
- * 与 `codex-subagent-probe-server.ts` 的分工:那个证明「router 受理调用」这**一步**;
+ * 与 `codex-subagent-probe-server.ts` 的分工:那个证明「router 受理调用」这一步;
  * 这个跑完整的 spawn → 子线程执行 → wait → 结果回到父线程,并覆盖并发/followup/
  * interrupt/timeout/fork_turns/故障重试/子 → 父中间消息(`message`)。agent 生命周期由
- * **客户端**实现,探针只扮演模型。
+ * 客户端实现,探针只扮演模型。
  *
- * `message` 场景的判据是**正文到达上游**:子线程调 `send_message` 给父线程发一个中间
+ * `message` 场景的判据是正文到达上游:子线程调 `send_message` 给父线程发一个中间
  * nonce,客户端把它包成 `Message Type: MESSAGE` 信封(正文在 `encrypted_content`)送进
- * 父线程的下一次请求;网关若只转 `NEW_TASK` 的正文,父线程模型看到的是空 `Payload:`。
- * 所以要对照两处:信封在网关**入口**带着正文(客户端没丢)vs 转换后的**上游请求**
+ * 父线程的下一次请求。对照两处:网关入口的信封带着正文(客户端没丢)vs 转换后的上游请求
  * 仍带着它(网关没丢)。前有后无 = 网关吞了正文。
  *
- * ★ 判据是 **nonce 配对**,不是「有没有报错」:每个 spawn 的任务正文里埋一个唯一 nonce,
- * 子线程必须原样回它,父线程的 `wait_agent` 结果里必须出现**对应那一个**。串线(A 的
- * 结果落到 B 的 call_id 上)靠这个才看得见——只看「都成功了」是看不出来的。
+ * 判据是 nonce 配对,不是「有没有报错」:每个 spawn 的任务正文里埋一个唯一 nonce,
+ * 子线程原样回它,父线程的 `wait_agent` 结果里必须出现对应那一个,串线(A 的结果落到
+ * B 的 call_id 上)才看得见。
  *
- * 父/子线程判别只看**结构**:请求里带 NEW_TASK 信封的就是子线程,不看模型名或轮次。
+ * 父/子线程判别只看结构:请求里带 NEW_TASK 信封的就是子线程,不看模型名或轮次。
  *
  * 运行:
  *   K2C_LIFECYCLE_PORT=18962 pnpm --filter @kiro2claude/core exec tsx \
@@ -274,10 +273,9 @@ function parentFrames(state: RunState): Buffer[] {
 
     case 'message':
       if (s === 1) return [spawnFrame(state, 'a')];
-      // `wait_agent` 在子线程的**第一个**事件上返回,send_message 就是一个:第一次 wait 被它
-      // 唤醒(实测「Wait completed.」先于 FINAL_ANSWER 回来),中间消息随父线程下一次请求送到。
-      // 收到中间消息的父 agent 本来就该再 wait 一次拿最终答案——这是协议,不是补时序;
-      // 只 wait 一次时 FINAL_ANSWER 赶不赶得上最后一轮纯看时序(本机赶上、Docker 没赶上)。
+      // `wait_agent` 在子线程的第一个事件上返回,send_message 就是一个:第一次 wait 被它唤醒,
+      // 中间消息随父线程下一次请求送到。父 agent 收到中间消息后本来就该再 wait 一次拿最终答案
+      // ——这是协议,不是补时序;只 wait 一次时 FINAL_ANSWER 赶不赶得上全看时序。
       if (s === 2) return [toolFrame(state, 'wait_agent', {}, 'wait1')];
       if (s === 3) return [toolFrame(state, 'wait_agent', {}, 'wait2')];
       return [textFrame(`PARENT_DONE ${agents.map((a) => a.nonce).join(' ')}`)];

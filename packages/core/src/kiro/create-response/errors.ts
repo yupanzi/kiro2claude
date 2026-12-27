@@ -1,9 +1,9 @@
 /**
  * CreateResponse 的错误形态 → Kiro(AWS JSON)形态 `{message, reason}`。
  *
- * 这条 API 的错误体是 `{error:{message, type, param, code}}`,`code` 是小写、部分带 `kiro:` 前缀的
- * reason(如 `kiro:thinking_signature_invalid`)。在读错误体的地方换回 GAR 的写法,`provider-error.ts`
- * 的判别(签名失效 / 超窗 / 额度耗尽 / 容量不足 / bearer 失效)就只有一份。映射规则同 KAS 0.66.168。
+ * 错误体是 `{error:{message, type, param, code}}`,`code` 是小写、部分带 `kiro:` 前缀的 reason
+ * (如 `kiro:thinking_signature_invalid`)。读错误体时换回 GAR 写法,`provider-error.ts` 的判别
+ * (签名失效 / 超窗 / 额度耗尽 / 容量不足 / bearer 失效)就只有一份。映射规则同 KAS。
  */
 
 /** `code` 里与 reason 不同名的几个;其余去掉 `kiro:` 前缀转大写即是。 */
@@ -48,9 +48,8 @@ export function normalizeCreateResponseError(status: number, body: string): stri
 }
 
 /**
- * 流内错误(`error` / `response.failed`)→ GAR exception 帧的类型名与载荷。类型名决定下游可否重试
- * (`RETRYABLE_UPSTREAM_ERROR_CODES`),按 KAS 的推断:限流 → Throttling,过载 → ServiceUnavailable,
- * 说不清的算内部错误。
+ * 流内错误(`error` / `response.failed`)→ GAR exception 帧的类型名与载荷。类型名决定可否重试
+ * (`RETRYABLE_UPSTREAM_ERROR_CODES`),同 KAS:限流 → Throttling,过载 → ServiceUnavailable,其余算内部错误。
  */
 export function streamErrorToException(error: unknown): { exceptionType: string; payload: string } {
   const e: UpstreamErrorObject = error && typeof error === 'object' ? error : {};

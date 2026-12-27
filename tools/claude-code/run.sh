@@ -2,8 +2,8 @@
 set -e
 
 # ─────────────────────────────────────────────────────────────
-# kiro2claude × Claude Code Docker 启动脚本（闭源,开发测试用）
-# 通过 kiro2claude 网关代理运行真实的 Claude Code CLI
+# kiro2claude × Claude Code Docker 启动脚本（开发测试用）
+# 经 kiro2claude 网关运行真实的 Claude Code CLI
 # ─────────────────────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -134,8 +134,7 @@ image_exists() {
 
 if $FORCE_BUILD || ! image_exists; then
     BUILD_ARGS=(--build-arg "CLAUDE_CODE_VERSION=$CC_VERSION" -t "$IMAGE_TAG")
-    # latest 模式下 build-arg 字符串不变,docker 会命中 layer cache,实际不会重拉新 npm 包
-    # 必须 --pull --no-cache 强制重建 RUN 层
+    # latest 模式下 build-arg 不变会命中 layer cache、不重拉 npm 包,需 --pull --no-cache
     if [[ "$CC_VERSION" == "latest" ]]; then
         BUILD_ARGS+=(--pull --no-cache)
         echo -e "${CYAN}latest 模式：自动加 --pull --no-cache 强制拉新${NC}"
@@ -147,7 +146,7 @@ else
     echo -e "${GREEN}使用已有镜像 ${IMAGE_TAG}${NC}"
 fi
 
-# 只在 latest 模式才需要跑 docker 读 /etc/cc-version——pinned 模式下请求即实际
+# 只有 latest 模式要读 /etc/cc-version;pinned 模式请求的即实际版本
 if [[ "$CC_VERSION" == "latest" ]]; then
     RESOLVED_VERSION="$(docker run --rm --entrypoint cat "$IMAGE_TAG" /etc/cc-version 2>/dev/null || echo 'unknown')"
 else

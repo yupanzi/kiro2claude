@@ -10,45 +10,38 @@
  * with k_in = 0.0556, k_out = 0.6705 fitted on Opus cache-miss data
  * (R²=0.9999).
  *
- * Two DISTINCT cache economics live in this file — do not conflate them:
- * the credits equation (and therefore the INVERSION divisor) uses Kiro's
- * own pricing (`CLAUDE_MODELS` … `kiro`) and cache-hit price ratio
- * (KIRO_CACHE_READ_RATIO — value, provenance and refit guidance live in its
- * jsdoc), while the Anthropic public prices (`CLAUDE_MODELS` … `price`) are
- * used ONLY to price the derived breakdown into `claudeEquivalentCostUsd`.
+ * Two DISTINCT cache economics live here — do not conflate them: the credits
+ * equation (and the inversion divisor) uses Kiro's own pricing
+ * (`CLAUDE_MODELS` … `kiro`) and cache-hit ratio (KIRO_CACHE_READ_RATIO, see its
+ * jsdoc); the Anthropic public prices (`CLAUDE_MODELS` … `price`) are used ONLY
+ * to price the derived breakdown into `claudeEquivalentCostUsd`.
  *
  * Given (model, input_tokens_total, output_tokens, credits) we solve for
- * `T_eff_in` (the "uncached-equivalent" input volume), then compare with
- * the upstream-reported total to attribute the difference as cache_read.
- * cache_creation vs uncached split: measured against real Claude Code via
- * `claude -p` + raw request capture (genuine Anthropic
- * usage) — the non-read remainder is written to cache (cache_creation) except a
- * small fixed input tail (CLAUDE_CODE_INPUT_TAIL_TOKENS ~10, constant structural
- * framing, not user content). This holds for both cold start (cacheRead=0 → all
- * creation) and steady state (large cacheRead → small creation): the main path
- * attributes `input = min(nonRead, tail)` and the rest → cache_creation; only
- * `below_threshold` (whole prompt too small to cache) stays pure input.
- * Kiro shows no separate cache-WRITE premium — UUID-clean first sends sit
- * on the plain k_in line — so writes need no extra term in the inversion.
+ * `T_eff_in` (uncached-equivalent input) and attribute the gap to the
+ * upstream-reported total as cache_read. The non-read remainder goes to
+ * cache_creation except a small fixed input tail (CLAUDE_CODE_INPUT_TAIL_TOKENS),
+ * matching real Claude Code usage on both cold start and steady state; only
+ * `below_threshold` (prompt too small to cache) stays pure input. Kiro shows no
+ * cache-WRITE premium (UUID-clean first sends sit on the plain k_in line), so
+ * writes need no extra term.
+ *
  * Models whose Kiro pricing carries a `missPremium` bill non-read input at a
- * premium over their base price; the inversion generalizes to
+ * premium over base; the inversion generalizes to
  *     T_eff = missPremium · T_nonread + KIRO_CACHE_READ_RATIO · T_cache_read
  * The premium applies to prompt input only: `inputTokensTotal` also contains
- * this turn's output (true for every model), which is billed at the output
- * rate, so the all-miss baseline is `missPremium · (T − v) + v` with v the
- * visible-output estimate. For missPremium = 1 this is plain T.
- * A model's Kiro pricing may also carry its own measured cache-read ratio
- * (replacing KIRO_CACHE_READ_RATIO), and `longContextTier` scales a whole
- * request once its prompt crosses a length threshold.
+ * this turn's output (every model), billed at the output rate, so the all-miss
+ * baseline is `missPremium · (T − v) + v` with v the visible-output estimate.
+ * A model may also carry its own measured cache-read ratio (replacing
+ * KIRO_CACHE_READ_RATIO), and `longContextTier` scales a whole request once its
+ * prompt crosses a length threshold.
  *
  * The Anthropic protocol identity
  *     input_tokens + cache_creation_input_tokens + cache_read_input_tokens
  *       == upstream input_tokens (`inputTokensTotal`)
  * holds for every status.
  *
- * Multi-instance note: like metering-counter, the cost multiplier is a
- * module-level singleton initialized once at startup. There's no shared
- * state across requests, so concurrent calls are safe.
+ * The cost multiplier is a module-level singleton set once at startup; no
+ * per-request shared state, so concurrent calls are safe.
  */
 
 // ============================================================================
@@ -59,33 +52,27 @@ export const KIRO_K_IN = 0.0556;
 export const KIRO_K_OUT = 0.6705;
 export const KIRO_OVERAGE_RATE = 0.04;
 /**
- * Kiro's cached-input price as a fraction of its base price — the
- * inversion divisor is (missPremium - this), missPremium from the model's
- * Kiro pricing. Measured from same-prompt resend
- * probes on the Opus line: 0.52758 @37k (two independent anchor pairs,
- * bit-reproducible); Sonnet anchors land within 0.3%, and opus-5.5's measured
- * hit price (base × 0.53) agrees. Constant pinned to the opus anchor (0.5276) — opus dominates typical traffic and is
- * the only deterministic multi-anchor measurement. NOT the Anthropic
- * 0.1× cache-read price — using that here caps the derivable hit ratio
- * at ~52%, so derived cache ratios plateau around 30% on real (~99%
- * cached) traffic.
+ * Kiro's cached-input price as a fraction of its base price; the inversion
+ * divisor is (missPremium - this). Measured from same-prompt resend probes on
+ * the Opus line: 0.52758 @37k (two independent anchor pairs, bit-reproducible);
+ * Sonnet anchors land within 0.3%, and opus-5.5's measured hit price
+ * (base × 0.53) agrees. Pinned to the opus anchor (0.5276): opus dominates
+ * traffic and is the only deterministic multi-anchor measurement. NOT the
+ * Anthropic 0.1× cache-read price — that caps the derivable hit ratio at ~52%,
+ * so derived ratios plateau around 30% on real (~99% cached) traffic.
  *
- * Probe scripts + raw data live outside this repo (offline calibration
- * dataset, not shipped) — rerun those to refit if upstream changes its
- * cache discount (symptom: estimatedCacheHitRatio drifts and true
- * full-hit resends stop deriving ~1.0).
+ * Probe scripts and raw data are an offline dataset, not shipped. Refit if
+ * upstream changes its cache discount (symptom: estimatedCacheHitRatio drifts
+ * and full-hit resends stop deriving ~1.0).
  *
- * This is the MEASURED default. It can be overridden at runtime via the
- * `KIRO2CLAUDE_CACHE_READ_RATIO` env (see index.ts → `initCacheReadRatio`),
- * but that is a deliberate DISPLAY/POLICY knob, NOT a recalibration:
- * raising it inflates the reported `cache_read` split (and lowers
- * `claudeEquivalentCostUsd`, since cache_read prices at 0.1×), diverging the
- * wire numbers from what upstream actually billed. It cannot exceed the real
- * aggregate ceiling (~87.7% on typical traffic — cold-start input can
- * never enter the cache_read numerator), and values ≥1 are rejected
- * (divisor `missPremium - ratio` would hit zero / go negative for
- * missPremium = 1 models). Leave it unset to keep
- * the faithful, measurement-backed inversion.
+ * Overridable via `KIRO2CLAUDE_CACHE_READ_RATIO` (index.ts → `initCacheReadRatio`),
+ * but that is a DISPLAY/POLICY knob, NOT a recalibration: raising it inflates
+ * the reported `cache_read` (and lowers `claudeEquivalentCostUsd`, since
+ * cache_read prices at 0.1×), diverging from what upstream billed. It cannot
+ * exceed the real aggregate ceiling (~87.7% on typical traffic; cold-start input
+ * never enters cache_read), and values ≥1 are rejected (divisor
+ * `missPremium - ratio` would hit zero / go negative for missPremium = 1).
+ * Leave unset for the measurement-backed inversion.
  */
 export const KIRO_CACHE_READ_RATIO = 0.5276;
 
@@ -111,8 +98,8 @@ interface KiroBilling {
 }
 
 /**
- * Kiro 按上游 rateMultiplier 计价(opus / sonnet 同尺寸直打:同样的 token,credits ∝ 倍率),基价 = k_in /
- * k_out 标定线上 opus 的 $5 / $25 × 倍率 / 2.2。
+ * Kiro 按上游 rateMultiplier 计价(同样的 token,credits ∝ 倍率),基价 = k_in / k_out 标定线上 opus 的
+ * $5 / $25 × 倍率 / 2.2。
  */
 function kiroBilling(rateMultiplier: number, missPremium = 1): KiroBilling {
   return { in: (5e-6 * rateMultiplier) / 2.2, out: (25e-6 * rateMultiplier) / 2.2, missPremium };
@@ -191,8 +178,8 @@ const CLAUDE_MODELS: ReadonlyMap<string, ClaudeModelPricing> = new Map([
     },
   ],
   // Haiku 5.5:标 0.06x 但不在倍率线上,而是 Anthropic 标价 × 0.4617(11.54 credit/$),未命中、命中(0.1×)、
-  // 输出三项都同比。2026-10-24 直打:95K 冷请求仍在低档线上,105K / 120K 冷请求与 120K 命中都恰为
-  // 低档 × 5.000,是整单加价、不是只有超出部分加价
+  // 输出三项都同比。95K 冷请求仍在低档线上,105K / 120K 冷请求与 120K 命中都恰为低档 × 5.000:
+  // 整单加价,不是只有超出部分加价
   [
     'claude-haiku-5-5',
     {
@@ -205,16 +192,15 @@ const CLAUDE_MODELS: ReadonlyMap<string, ClaudeModelPricing> = new Map([
 ]);
 
 /**
- * Fixed `input_tokens` tail kept on the main (cacheable) path. Captured from
- * real Claude Code (claude -p + raw request capture): Claude
- * Code puts its last `cache_control` breakpoint on the FINAL message block, so no
- * user content falls outside the cache — yet Anthropic still reports a small,
- * CONSTANT `input_tokens` (~10, independent of prompt size: a 1-token "hi" and a
- * 40k-token prompt both bill input_tokens=10). It is per-request structural/turn
- * framing, not user content. We attribute `input = min(nonRead, this)` and put
- * the rest on cache_creation, so the wire mirrors real Claude Code instead of a
- * bare 0. Model-independent (framing, not content); credits can't recover it
- * anyway (input and creation are same-priced in Kiro), so this is a display knob.
+ * Fixed `input_tokens` tail kept on the main (cacheable) path. Real Claude Code
+ * puts its last `cache_control` breakpoint on the FINAL message block, so no user
+ * content falls outside the cache — yet Anthropic still reports a small CONSTANT
+ * `input_tokens` (~10, independent of prompt size: a 1-token "hi" and a 40k-token
+ * prompt both bill input_tokens=10), i.e. per-request structural framing. We
+ * attribute `input = min(nonRead, this)` and the rest to cache_creation, so the
+ * wire mirrors real Claude Code instead of a bare 0. Model-independent; credits
+ * can't recover it (input and creation are same-priced in Kiro), so this is a
+ * display knob.
  */
 const CLAUDE_CODE_INPUT_TAIL_TOKENS = 10;
 
@@ -275,10 +261,9 @@ let _multiplier = 1.0;
 let _cacheReadRatio = KIRO_CACHE_READ_RATIO;
 
 /**
- * Set the cost multiplier — the single gate for its range. Accepts `[0, 1000]`;
- * non-finite / negative / `>1000` are rejected (returns `false`), leaving the
- * current value in place. Returns whether the value was applied so the env-layer
- * caller can log the *effective* outcome without re-encoding the bound.
+ * Set the cost multiplier — the single gate for its range `[0, 1000]`. Non-finite /
+ * out-of-range values are rejected (returns `false`, current value kept), so the
+ * env-layer caller can log the effective outcome without re-encoding the bound.
  * `multiplier === 0` is an explicit free-tier bypass (see `applyFloor`).
  */
 export function initCreditDerive(multiplier: number): boolean {
@@ -290,15 +275,11 @@ export function initCreditDerive(multiplier: number): boolean {
 }
 
 /**
- * Override the cache-read price ratio (inversion divisor). This is the single
- * gate for the `[0, 1)` invariant: `≥1` (divisor `missPremium - ratio` → 0 / negative
- * when missPremium = 1)
- * and negatives are rejected, leaving the measured default in place. Returns
- * whether the override was applied so the env-layer caller can log the outcome
- * (structured, through its own logger) without re-encoding the bound. A
- * deliberate display/policy knob — see the `KIRO_CACHE_READ_RATIO` jsdoc for
- * the trade-offs (inflated cache_read, lowered claudeEquivalentCostUsd, ~87.7%
- * aggregate ceiling).
+ * Override the cache-read price ratio (inversion divisor) — the single gate for
+ * the `[0, 1)` invariant (`≥1` drives `missPremium - ratio` to 0 / negative when
+ * missPremium = 1). Rejected values return `false` and keep the measured default,
+ * so the env-layer caller can log the outcome without re-encoding the bound.
+ * Display/policy knob; trade-offs in the `KIRO_CACHE_READ_RATIO` jsdoc.
  */
 export function initCacheReadRatio(ratio: number): boolean {
   if (!Number.isFinite(ratio) || ratio < 0 || ratio >= 1) {
@@ -320,17 +301,15 @@ export function resetCreditDerive(): void {
 /**
  * Collapse model-id variants to one price-table key — the single place that
  * defines the key space, so the exported API and the wire path canonicalize
- * identically. On the wire path the host hands over `kiro.pricedModel`, the
- * upstream id its `mapModel` resolved (dot-form: `claude-opus-5.5`,
- * `claude-haiku-5.5`), so client spellings core already accepts (`[1m]`, provider
- * prefixes, case) never reach here. Direct callers of the exported API (and the
- * plugin's fallback when that key is absent) may pass a raw client name: an alias
- * (`claude-opus-5-5`), a dated snapshot (`claude-opus-5-5-20260922`), or a
- * `-thinking` variant. Normalize
- * non-leading dots to dashes, strip `-thinking`, then strip a trailing
- * `-20YYMMDD` snapshot date — anchored to a `20xx` year so an arbitrary 8-digit
- * tail (e.g. `-12345678`) is NOT mistaken for a date — so all of them map to the
- * undated dash-form key. (Version tails like `-5-5` aren't dates → kept.)
+ * identically. On the wire path the host hands over `kiro.pricedModel` (the
+ * upstream id from `mapModel`, dot-form: `claude-opus-5.5`), so client spellings
+ * core already accepts (`[1m]`, provider prefixes, case) never reach here. Direct
+ * callers (and the plugin's fallback when that key is absent) may pass a raw
+ * client name: an alias (`claude-opus-5-5`), a dated snapshot
+ * (`claude-opus-5-5-20260922`) or a `-thinking` variant. Normalize non-leading
+ * dots to dashes, strip `-thinking`, then strip a trailing `-20YYMMDD` date
+ * (anchored to `20xx`, so an 8-digit tail like `-12345678` is kept; version tails
+ * like `-5-5` aren't dates).
  */
 function normalizeModelId(model: string): string {
   // Dot-form → dash-form: upstream ids carry dots, the table is keyed dash-form.
@@ -340,14 +319,12 @@ function normalizeModelId(model: string): string {
 }
 
 /**
- * GPT 判别 + 变体(决定上游倍率)—— 与 core `mapModel` 的 GPT 分支**同规则**(`includes('gpt')` + 变体
- * token sol/terra/luna),而非宽泛的 `startsWith('gpt')`。理由:`mapModel` 用
- * `includes` 路由,故 provider 前缀(`openai/gpt-5.6-sol`)、前后空格也会被映射到 GPT
- * 上游、按 GPT 真实计费;若这里用 `startsWith` 会漏判它们 → 误落 Claude 价格表 →
- * `unknown_model`,在 markup(μ>1)下少收费。反之不含变体 token 的(`gpt-opus`、`gpt-5-codex`,
- * `mapModel` 同样拒收)→ 不误命中。plugin 不能 import core,故复制判定 token
- * ——新增 GPT 变体时需与 `converter.ts` 的 `mapModel` 同步。大小写由 `toLowerCase` 兜。
- * 判定顺序同 `mapModel`:sol → terra → luna。
+ * GPT 判别 + 变体(决定上游倍率),与 core `mapModel` 的 GPT 分支**同规则**:`includes('gpt')` + 变体
+ * token sol/terra/luna,顺序 sol → terra → luna。不用 `startsWith('gpt')`:`mapModel` 按 `includes` 路由,
+ * provider 前缀(`openai/gpt-5.6-sol`)、前后空格也按 GPT 计费,漏判会落成 `unknown_model`,markup(μ>1)
+ * 下少收费;不含变体 token 的(`gpt-opus`、`gpt-5-codex`,`mapModel` 同样拒收)不误命中。plugin 不能
+ * import core,故复制判定 token:新增 GPT 变体时与 `converter.ts` 的 `mapModel` 同步。大小写由
+ * `toLowerCase` 兜。
  */
 function gptVariant(model: string): keyof typeof GPT_RATE_MULTIPLIER | undefined {
   const lower = model.toLowerCase();
@@ -418,17 +395,17 @@ function passthroughBreakdown(
 }
 
 // ============================================================================
-// GPT-5.6 pricing (fitted 2026-09 against the KiroRuntimeService target)
+// GPT-5.6 pricing (fitted against the KiroRuntimeService target)
 // ============================================================================
 
 /**
- * GPT 的 credit 公式(2026-09-23 直打标定,effort=none + 单词输出压掉推理与输出):
+ * GPT 的 credit 公式(直打标定,effort=none + 单词输出压掉推理与输出):
  *
  *     credits = 倍率 × [ GPT_K_IN · (未命中 + GPT_CACHE_READ_RATIO · 命中) + GPT_K_OUT · 输出 ]
  *
  * - 三个变体严格按上游 `rateMultiplier`(`GPT_RATE_MULTIPLIER`)计价:luna 冷请求 13.6K / 25.7K /
  *   49.8K / 98.0K token 四点共线,斜率 ÷ 标定时的 luna 倍率 1.1 = GPT_K_IN,sol / terra 逐点等于
- *   luna × 4 / × 2;2026-10-24 复测(luna 倍率 0.6)同一请求 terra / luna 的 credits 比 0.2727 = 0.6 / 2.2。
+ *   luna × 4 / × 2;复测(luna 倍率 0.6)同一请求 terra / luna 的 credits 比 0.2727 = 0.6 / 2.2。
  * - 同 conversationId 重发:斜率恰为冷价的 1/10 → 缓存价 0.1×(OpenAI 公开折扣),命中 = 同会话
  *   此前请求的前缀,只差约 7 token 的固定尾巴。**换 conversationId 完全不命中**,每请求
  *   随机 id 测不出任何缓存。
@@ -441,13 +418,13 @@ const GPT_CACHE_READ_RATIO = 0.1;
 /** 上游 `ListAvailableModels` 的 rateMultiplier;新增 GPT 变体时与 core `mapModel` 同改。 */
 const GPT_RATE_MULTIPLIER = { sol: 4.4, terra: 2.2, luna: 0.6 } as const;
 /**
- * prompt(含命中)超过 272K 时整单 ×2,命中部分同样翻倍(2026-10-24 luna 同会话:265K 命中 + 15K
- * 新内容的一单,按整单 ×2 预测与实测差 0.08%;只对新增加价、不加价分别差 32% / 50%)。
+ * prompt(含命中)超过 272K 时整单 ×2,命中部分同样翻倍(luna 同会话 265K 命中 + 15K 新内容的一单,
+ * 按整单 ×2 预测与实测差 0.08%;只对新增加价、不加价分别差 32% / 50%)。
  */
 const GPT_LONG_CONTEXT: LongContextTier = { thresholdTokens: 272_000, factor: 2 };
 
 /**
- * amazon-ergo 的 credit 公式(2026-12-17 直打标定),与 GPT 同构:
+ * amazon-ergo 的 credit 公式(直打标定),与 GPT 同构:
  *
  *     credits = ERGO_K_IN · (未命中 + ERGO_CACHE_READ_RATIO · 命中) + ERGO_K_OUT · 输出
  *
@@ -556,10 +533,9 @@ export function deriveKiroUsage(
 ): DerivedUsageBreakdown {
   const normalizedModel = normalizeModelId(model);
 
-  // GPT-5.6 系列:专属反演分支。必须在价格表查询**之前**分流——GPT 的计价与缓存比例
-  // 与 Claude 不同(见 `creditAnchoredBreakdown`),也为拦住"误填 GPT 价格表"导致的误拆。
-  // 判别用**原始** model(与 mapModel 对齐,兼容 provider 前缀 / 空格);normalizeModelId
-  // 只服务下面的价格表 key。
+  // GPT-5.6 系列必须在价格表查询**之前**分流:计价与缓存比例与 Claude 不同(见
+  // `creditAnchoredBreakdown`),也拦住误填 GPT 价格表导致的误拆。判别用原始 model(与 mapModel
+  // 对齐,兼容 provider 前缀 / 空格);normalizeModelId 只服务价格表 key。
   const variant = gptVariant(model);
   if (variant) {
     return creditAnchoredBreakdown(gptRates(variant), inputTokensTotal, outputTokens, credits);
@@ -597,7 +573,7 @@ export function deriveKiroUsage(
   const kiroUsd = (credits * KIRO_OVERAGE_RATE) / tierMult;
   const kiroInputUsd = Math.max(0, kiroUsd - KIRO_K_OUT * kiro.out * outputTokens);
   const tEffIn = kiroInputUsd / (KIRO_K_IN * kiro.in);
-  // 未命中溢价只作用于 prompt:T 含本轮输出,输出按输出价计、不带溢价(opus-5.5 实测的输出单价正好在
+  // 未命中溢价只作用于 prompt:T 含本轮输出,输出按输出价计、不带溢价(opus-5.5 的输出单价正好在
   // 倍率线上,× 2.0/2.2)。把溢价乘到整个 T 上,冷请求会凭空多出约 0.67 × 输出的命中。
   const allMiss = kiro.missPremium * promptTokens + visibleOut;
 
@@ -610,18 +586,13 @@ export function deriveKiroUsage(
     // it). Both are < 1 and missPremium ≥ 1, so the divisor is always > 0.
     const readRatio = kiro.cacheReadRatio ?? _cacheReadRatio;
     const raw = (allMiss - tEffIn) / (kiro.missPremium - readRatio);
-    // Round first, then clamp: clamping before rounding could let a fractional
-    // cap round up past inputTokensTotal (harmless today — token counts are
-    // integers — but this keeps cacheRead ≤ total unconditionally).
+    // Round before clamping so cacheRead ≤ total holds unconditionally.
     cacheRead = clamp(Math.round(raw), 0, inputTokensTotal);
   }
 
-  // Step 3: attribute the non-read remainder. Calibrated against real Claude
-  // Code (claude -p + raw request capture): the non-read part
-  // is written to cache (cache_creation) except a small fixed structural input
-  // tail (CLAUDE_CODE_INPUT_TAIL_TOKENS ~10, model-independent, not user content).
-  // Holds for both cold start (cacheRead=0) and steady state; no cache_hit_ratio
-  // branch. estimatedCacheHitRatio is still reported (diagnostic), not used here.
+  // Step 3: the non-read remainder goes to cache_creation except the fixed input
+  // tail (CLAUDE_CODE_INPUT_TAIL_TOKENS), cold start and steady state alike.
+  // estimatedCacheHitRatio is reported as a diagnostic only.
   const cacheHitRatio = cacheRead / inputTokensTotal;
   const nonRead = inputTokensTotal - cacheRead;
   const uncached = Math.min(nonRead, CLAUDE_CODE_INPUT_TAIL_TOKENS);

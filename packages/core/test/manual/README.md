@@ -1,6 +1,6 @@
 # 手工探针与检测器
 
-非 CI、vitest 不收(唯一例外 `live-conversation-provider.test.ts`)。「计费」列为「是」的打真实上游。默认测试模型 `claude-opus-5-5`(`_harness.mjs` 的 `CLAUDE_MODEL`)。起本地服务器的脚本跑完要 `pkill` 掉 tsx 子进程:kill pnpm 包装进程杀不掉它,残留进程会继续占着端口跑旧代码。
+不进 CI、vitest 不收(唯一例外 `live-conversation-provider.test.ts`)。「计费」为「是」的打真实上游。默认测试模型 `claude-opus-5-5`(`_harness.mjs` 的 `CLAUDE_MODEL`)。起本地服务器的脚本跑完要 `pkill` 掉 tsx 子进程:kill pnpm 包装进程杀不掉它,残留进程会占着端口跑旧代码。
 
 | 脚本 | 计费 | 用途 |
 |---|---|---|
@@ -10,6 +10,7 @@
 | `reasoning-roundtrip-live.mjs` | 是 | 走网关的原生 reasoning 验收;**改 thinking / effort 相关 converter 必跑** |
 | `reasoning-wire-probe.ts` | 是 | 直打上游:effort 放法 × thinking × 顶层 systemPrompt × history `reasoningContent` |
 | `kiro-cli-probe.ts` | - | 伪造 event-stream 反向驱动真实 kiro-cli:工具执行 / 重试策略 / 无尾帧 EOF |
+| `oidc-refresh-capture.sh` | - | 录 kiro-cli Rust 外壳的 OIDC 刷新请求(断网容器 + TLS mock + 过期的凭据副本),对照 `client-profile.ts` 的 `OIDC_REFRESH_REQUEST`;升 kiro-cli 时跑 |
 | `protocol-integrity.mjs` / `backpressure-integrity.mjs` / `concurrency-integrity.mjs` | - | 流式完整性:协议不变量 / 慢客户端背压 / 并发号段隔离 |
 | `claude-effort-matrix.mjs` / `gpt-tool-matrix.mjs` | 是 | 点验矩阵:Claude effort × 工具 / 图片 / 搜索(`K2C_MODEL`,默认 opus-5.5);GPT 工具往返 × 协议 × 流式 |
 | `conversation-fault-server.ts` | `live-*` 场景 | 会话完整性故障服务器:真实网关 + 脚本化上游,按场景注入故障 |

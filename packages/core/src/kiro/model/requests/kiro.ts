@@ -9,11 +9,10 @@ import type {
 } from './conversation.js';
 
 /**
- * 请求顶层的模型附加参数,effort 唯一生效的位置(kiro-cli KAS 也发在这里)。形状逐模型由上游
- * `ListAvailableModels` 的 `additionalModelRequestFieldsSchema` 给出:Claude 原生模型
- * `{thinking:{type, display?}, output_config:{effort}, max_tokens}`,GPT 与 amazon-ergo
- * `{reasoning:{effort}}`(GPT 含 none;ergo 客户端没指定 effort 时整个不发,见 `omitDefaultEffort`)。
- * `max_tokens` 故意不发:传了会让小 max_tokens 的客户端在思考阶段被截断。
+ * 请求顶层的模型附加参数,effort 唯一生效的位置(同 KAS)。形状逐模型由 `ListAvailableModels` 的
+ * `additionalModelRequestFieldsSchema` 给出:Claude `{thinking:{type, display?}, output_config:{effort},
+ * max_tokens}`,GPT 与 amazon-ergo `{reasoning:{effort}}`(GPT 含 none;ergo 客户端没指定 effort 时
+ * 整个不发,见 `omitDefaultEffort`)。`max_tokens` 故意不发:小 max_tokens 的客户端会在思考阶段被截断。
  */
 export interface AdditionalModelRequestFields {
   thinking?: { type: 'adaptive' | 'disabled'; display?: 'summarized' | 'omitted' };
@@ -21,7 +20,6 @@ export interface AdditionalModelRequestFields {
   reasoning?: { effort: EffortLevel | 'none' };
 }
 
-/** Kiro API 请求 */
 export interface KiroRequest {
   conversationState: ConversationState;
   profileArn?: string;
@@ -49,9 +47,8 @@ export interface WireKiroRequest extends Omit<KiroRequest, 'conversationState'> 
 }
 
 /**
- * 去掉 history 里全部 `assistantResponseMessage.reasoningContent`;一个都没有时返回 undefined
- * (重发无意义)。供 `RetryExecutor` 在上游 400 `THINKING_SIGNATURE_INVALID`(签名与当前模型/上下文
- * 不匹配,典型是中途换模型)时重发一次,与 kiro-cli KAS 同策。不改动传入的请求。
+ * 去掉 history 里全部 `reasoningContent`;一个都没有时返回 undefined(重发无意义)。供 `RetryExecutor`
+ * 在 400 `THINKING_SIGNATURE_INVALID`(典型是中途换模型)时重发一次,同 KAS。不改动传入的请求。
  */
 export function stripReasoningContent(req: WireKiroRequest): WireKiroRequest | undefined {
   const history = req.conversationState.history;
@@ -76,32 +73,17 @@ export function stripReasoningContent(req: WireKiroRequest): WireKiroRequest | u
 }
 
 /**
- * KiroRequest → Kiro API 期望的 wire 结构(`JSON.stringify` 后即上 wire 的 body)。
+ * KiroRequest → wire 结构(`JSON.stringify` 后即 body)。不能直接 stringify:
  *
- * ⚠️ 为什么不能直接 `JSON.stringify(req)`:
+ * - `history` 的 `Message` 是带 `kind` 的 discriminated union,wire 是 untagged union
+ *   (`{"userInputMessage":{...}}`)。上游目前容忍多出的 `kind`,但这是协议偏离,Smithy 后端对
+ *   未知字段的处理不保证稳定。
+ * - 空 `history` 不上 wire:上游有时拒收带 `"history": []` 又带 `currentMessage` 的请求。
+ * - 其余空集合同 KAS 省略:空 `images` / `toolResults`;`userInputMessageContext` 全空时整个省略。
  *
- * `ConversationState.history` 里的 `Message` 是 TS 侧的 discriminated union
- * （`{ kind: 'user' | 'assistant', ... }`）。Kiro API 的线上格式是**未加标签的
- * 联合**（untagged union）—— variant 的字段直接平铺到 JSON，没有 discriminator。
- * 但 `JSON.stringify` 会天真地把 `kind` 字段也写出去，导致线上报文长这样：
- *   `{"kind":"user","userInputMessage":{...}}`
- * 而 Kiro API 期望的是：
- *   `{"userInputMessage":{...}}`
- *
- * 当前 Kiro API 对多出来的 `kind` 字段是容忍的（因此单轮对话的冒烟测试能通），
- * 但这仍然是**协议偏离**：AWS Smithy 后端对未知字段的处理策略并不保证稳定，
- * 并且任何基于字段签名的缓存/校验都会被这个"噪声字段"破坏。
- *
- * 另一个 wire 细节：Kiro 后端对空 `history` 数组的处理不稳定 —— 有时会拒绝
- * 带 `"history": []` 同时又带 `currentMessage` 的请求。所以空数组要从 wire
- * 输出里完全去掉，而不是保留一个空的 `"history": []`。
- *
- * 其余空集合同 KAS 一样不上 wire:空 `images` / `toolResults` 省略;`userInputMessageContext`
- * 里全是空集合时整个省略(KAS 没有工具结果的历史消息就不带 context)。
- *
- * ★ 以上规则只作用于 wire 结构节点(conversationState / 各条消息 / userInputMessage / context)。
- * 工具参数(`toolUses[].input`)、工具结果、工具 schema 是不透明载荷,里面的 `kind` / `images: []`
- * 是模型或工具的原话,改了就篡改了历史。
+ * 以上只作用于 wire 结构节点(conversationState / 各条消息 / userInputMessage / context)。工具参数
+ * (`toolUses[].input`)、工具结果、工具 schema 是不透明载荷,里面的 `kind` / `images: []` 是原话,
+ * 改了就篡改了历史。
  */
 export function toWireKiroRequest(request: KiroRequest): WireKiroRequest {
   const state = request.conversationState;

@@ -1,9 +1,6 @@
 /**
- * Request-level validation and normalization.
- *
- * Holds the "thinking override from model name" rule, which the zod schema
- * can't express because it depends on `payload.thinking` being mutable after
- * parse. Only adaptive thinking exists (budget_tokens unsupported).
+ * Request-level normalization the zod schema can't express: the thinking
+ * override from model name, which mutates `payload.thinking` after parse.
  */
 
 import { getLogger } from '../shared/logger.js';
@@ -12,14 +9,11 @@ import type { MessagesRequest } from './types.js';
 /**
  * Check model name for a "thinking" suffix and turn thinking on.
  *
- * 只有 adaptive 一种语义(`budget_tokens` 不支持):`-thinking` 后缀 =
- * `thinking:{type:"adaptive"}`,effort 取客户端已给的 `output_config.effort`,没给则同未加后缀
- * 一样按模型默认档位(`defaultEffort`)。
- * 落到顶层 `additionalModelRequestFields`;这里不区分模型,各模型的形态见 converter 的 `MODEL_TRAITS`。
+ * `-thinking` 后缀 = `thinking:{type:"adaptive"}`,effort 取客户端的 `output_config.effort`,没给则按
+ * 模型默认档位(`defaultEffort`)。这里不区分模型,各模型的 wire 形态见 converter 的 `MODEL_TRAITS`。
  *
- * Mutates `payload.thinking` / `payload.output_config`. This side-effect-on-input is
- * intentional: the downstream converter reads these fields without knowing about
- * the model-name convention.
+ * Mutates `payload.thinking` on purpose: the converter reads it without knowing
+ * about the model-name convention.
  */
 export function overrideThinkingFromModelName(payload: MessagesRequest): void {
   const modelLower = payload.model.toLowerCase();

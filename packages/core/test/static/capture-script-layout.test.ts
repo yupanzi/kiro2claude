@@ -8,10 +8,8 @@
  *   1. `scripts/capture-kiro-cli.sh` 在**仓库根**（走查终点）
  *   2. `docker/Dockerfile` 把 `scripts/` 复制进镜像——删掉那行 COPY，`test/static/`
  *      其余用例全绿，而镜像里 auto-capture 静默失效
- *   3. 三处都复用 `findUpwards()`，不各自手写循环或退回固定 `'..','..'`
- *
- * 老实现用固定层数，只在镜像布局成立，monorepo 下永远解析不到，而失败只 warn——
- * 缺的正是这条断言，所以能带着上线并被长期当成环境问题。
+ *   3. 三处都复用 `findUpwards()`，不各自手写循环或退回固定 `'..','..'`：固定层数
+ *      只在镜像布局成立、monorepo 下解析不到，而失败只 warn，容易被当成环境问题
  */
 
 import fs from 'node:fs';

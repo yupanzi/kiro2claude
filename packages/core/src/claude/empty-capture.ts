@@ -1,16 +1,10 @@
 /**
- * 空流(silent failure)处理的共享类型与诊断抓包。
+ * 空流(「200 OK + 零内容帧」)的共享类型与诊断抓包。两类成因:
+ *   - **瞬时**(多数):重发即恢复,由 handler 层有界重试(`KIRO2CLAUDE_EMPTY_STREAM_RETRIES`)吸收。
+ *   - **确定性**(罕见):上游拒绝某个会话状态,重试永不恢复;根因依赖真实请求内容、合成请求
+ *     复现不了,故提供抓包把原始 Claude 请求体落盘。
  *
- * ## 背景
- *
- * 上游偶发返回「200 OK + 零内容帧」的空流。两类成因:
- *   - **瞬时**(多数):上游抖动,重发同一请求即恢复 —— 由 handler 层的有界
- *     重试(`KIRO2CLAUDE_EMPTY_STREAM_RETRIES`)透明吸收。
- *   - **确定性**(罕见):某个会话状态被上游确定性拒绝,重试永不恢复。其根因
- *     依赖**真实请求内容**,无法凭合成请求复现 —— 故提供 env-gated 抓包,把
- *     触发空流的原始 Claude 请求体落盘,供事后证据驱动地定位。
- *
- * 抓包**默认关闭**;仅当 `KIRO2CLAUDE_CAPTURE_EMPTY_DIR` 指向一个目录时启用。
+ * 抓包**默认关闭**,仅当 `KIRO2CLAUDE_CAPTURE_EMPTY_DIR` 指向一个目录时启用。
  */
 
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -26,15 +20,11 @@ export interface MessageHandlerResult {
 }
 
 /**
- * 把触发空流的原始 Claude 请求体追加写到 `dir/empty-requests.jsonl`(每行一条
- * JSON)。失败只 warn,绝不影响主请求(诊断功能不能拖垮服务)。
+ * 把触发空流的请求追加到 `dir/empty-requests.jsonl`(每行一条 JSON);失败只 warn,不影响主请求。
+ * `rawRequest` 存原始 Claude 请求体(`request.body`)而非 Kiro wire body,便于喂回转换器重放。
  *
- * `rawRequest` 是**原始 Claude 请求体**(`request.body`),这样事后可直接喂回
- * 转换器 / 重放来定位根因,而不是已转换的 Kiro wire body。
- *
- * ⚠ 落盘内容含完整 system prompt / 对话历史 / 工具定义 / 用户输入(可能含 PII 或
- * 密钥),且为明文、无脱敏 / 轮转 / 权限收紧。这是 env-gated 的诊断功能,仅应在
- * 受控环境短期启用——见 `Config.captureEmptyDir`。
+ * ⚠ 落盘为明文的完整 system prompt / 历史 / 工具定义 / 用户输入(可能含 PII 或密钥),
+ * 无脱敏 / 轮转 / 权限收紧;仅在受控环境短期启用,见 `Config.captureEmptyDir`。
  */
 export function captureEmptyRequest(
   dir: string,
@@ -47,9 +37,7 @@ export function captureEmptyRequest(
   },
 ): void {
   try {
-    // Create the dir if missing (idempotent) — operators commonly point this at
-    // a not-yet-created path (e.g. a fresh volume mount); without it appendFileSync
-    // would ENOENT every time and capture would silently produce nothing.
+    // The dir may not exist yet (e.g. a fresh volume mount); appendFileSync alone would ENOENT every time.
     mkdirSync(dir, { recursive: true });
     const line = `${JSON.stringify({ time: Date.now(), ...entry })}\n`;
     appendFileSync(join(dir, 'empty-requests.jsonl'), line);

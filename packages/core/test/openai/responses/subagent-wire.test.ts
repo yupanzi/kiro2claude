@@ -1,17 +1,16 @@
 /**
- * multi-agent v2 扩展 wire format 的守卫(Codex 0.153.4 实测形态)。
+ * multi-agent v2 扩展 wire format 的守卫(Codex 实测形态)。
  *
  * 这一组钉的是**四个静默失败**——都不报错,却让 subagent 功能整体失效:
  *   1. `function_call` 少 `namespace` 字段 → 客户端 router 按裸名查不到 handler,
  *      回 `unsupported call: spawn_agent`。
  *   2. `NEW_TASK` 信封(父 → 子)被当未知 type 丢弃 → 子线程收到**空 Payload**。
  *   3. `FINAL_ANSWER` 信封(子 → 父)被丢弃 → 父线程模型**看不到子 agent 的答案**。
- *      ★ 最隐蔽的一个:`wait_agent` 的工具结果只有 `{"message":"Wait completed."}`,
+ *      最隐蔽:`wait_agent` 的工具结果只有 `{"message":"Wait completed."}`,
  *      不含答案,所以链路全绿、父线程却在空手总结。
  *   4. `MESSAGE` 信封(子 → 父,`send_message`)的 `encrypted_content` 正文被跳过 →
- *      父线程收到空 `Payload:`,把它误读成简短确认(「过早的 OK」)。spawn / NEW_TASK /
- *      FINAL_ANSWER 全部正常,**只有**中间消息丢正文,固定 nonce 端到端返回
- *      `{"message":"EMPTY"}` 才看得出来。
+ *      父线程收到空 `Payload:`,把它误读成简短确认(「过早的 OK」)。只有中间消息丢正文,
+ *      固定 nonce 端到端返回 `{"message":"EMPTY"}` 才看得出来。
  *
  * 复跑:`test/manual/codex-subagent-probe-server.ts` 打因果对照(哪一半起作用),
  * `test/manual/codex-subagent-lifecycle-server.ts` 打完整生命周期(并发不串线 /
@@ -275,8 +274,6 @@ describe('multi-agent v2 — 线程间信封(NEW_TASK / MESSAGE / FINAL_ANSWER)'
   });
 
   it('★ FINAL_ANSWER(子 → 父)必须转换:否则父线程模型永远看不到子 agent 的答案', () => {
-    // wait_agent 的工具结果只有 {"message":"Wait completed.","timed_out":false},
-    // **不含**答案本身;答案只走这条信封。丢了它链路全绿、父线程却在空手总结。
     const { payload } = convertResponsesRequest({
       model: 'gpt-5.6-sol',
       input: [
@@ -301,8 +298,6 @@ describe('multi-agent v2 — 线程间信封(NEW_TASK / MESSAGE / FINAL_ANSWER)'
   });
 
   it('★ MESSAGE(子 → 父,send_message)的 encrypted_content 正文必须转明文', () => {
-    // 修复前:头留下、正文被当「非 NEW_TASK 的 encrypted_content」跳过 → 父线程只见空
-    // `Payload:`,把它误读成一句简短确认。固定 nonce 端到端返回 {"message":"EMPTY"}。
     const { payload } = convertResponsesRequest({
       model: 'gpt-5.6-sol',
       input: [
@@ -435,9 +430,8 @@ describe('multi-agent v2 — 线程间信封(NEW_TASK / MESSAGE / FINAL_ANSWER)'
         ),
       ],
     });
-    // FINAL_ANSWER 实测正文在 input_text 的 Payload 段,不走 encrypted_content;若某天它也
-    // 带了这个字段,语义未知,不转——要扩白名单先抓脱敏 fixture 确认(见 converter.ts)。
-    // 信封本身转了(头留下),但那段私有内容没有跟进模型上下文。
+    // FINAL_ANSWER 的正文在 input_text 的 Payload 段,不走 encrypted_content;它若也带了这个字段,
+    // 语义未知,不转——要扩白名单先抓脱敏 fixture 确认(见 converter.ts)。
     expect(JSON.stringify(payload.messages)).toContain('FINAL_ANSWER');
     expect(JSON.stringify(payload.messages)).not.toContain('PRIVATE_SIDE_CHANNEL');
   });

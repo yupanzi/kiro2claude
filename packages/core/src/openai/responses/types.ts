@@ -1,15 +1,13 @@
 /**
  * OpenAI **Responses API** wire 类型(与 Chat Completions 是**两套不同协议**)。
  *
- * Codex CLI 0.122+ 只说 Responses API(`wire_api=chat` 已移除)。请求用
- * `input`(items 数组)+ `instructions` + 扁平 `tools`;响应是 `output`(items)
- * + 语义 SSE 事件流。只覆盖网关实际读写的字段。
+ * Codex CLI 只说 Responses API(没有 `wire_api=chat`)。请求用 `input`(items 数组)+ `instructions`
+ * + 扁平 `tools`;响应是 `output`(items)+ 语义 SSE 事件流。只覆盖网关实际读写的字段。
  *
- * ★ **两套请求形态**(踩坑「Codex code mode」):Codex 对**内部已知**的模型名
- * (实测 `gpt-5.6-sol`)切到 **code mode**——`tools` 与 `instructions` 顶层字段
- * 双双消失,工具改由 `input` 里的 `additional_tools` item 携带,且含 `type:"custom"`
- * 的 freeform 工具;不认识的名字(实测 `o3`)才 fallback 到标准
- * 顶层 `tools`。两套都必须支持,判别只看**字段在不在**、不看模型名。
+ * ★ 两套请求形态(踩坑「Codex code mode」):Codex 对内部已知的模型名(如 `gpt-5.6-sol`)切到
+ * code mode:顶层 `tools` 与 `instructions` 消失,工具改由 `input` 里的 `additional_tools` item 携带,
+ * 含 `type:"custom"` 的 freeform 工具;不认识的名字(如 `o3`)才用标准顶层 `tools`。两套都必须支持,
+ * 判别只看**字段在不在**、不看模型名。
  */
 
 // ============================================================================
@@ -23,9 +21,9 @@ export type ResponsesContentPart =
   | { type: 'input_image'; image_url?: string | { url?: string } }
   | { type: 'refusal'; refusal: string }
   /**
-   * multi-agent v2 线程间信封的正文通道。★ 名字叫 encrypted,内容实测是**明文**——它标记
-   * 的是「父线程不该复述给用户」,不是密码学加密(与 `reasoning.encrypted_content` 的真密文
-   * **不是一回事**)。哪些信封转、哪些不转:converter.ts `convertAgentMessage` 头注释。
+   * multi-agent v2 线程间信封的正文通道。★ 名字叫 encrypted,内容是**明文**:它标记「父线程不该
+   * 复述给用户」,不是加密(与 `reasoning.encrypted_content` 的真密文不是一回事)。哪些信封转:
+   * converter.ts `convertAgentMessage`。
    */
   | { type: 'encrypted_content'; encrypted_content: string };
 
@@ -102,12 +100,11 @@ export interface ResponsesCustomToolCallOutputItem extends ResponsesToolOutputIt
 }
 
 /**
- * multi-agent v2 的线程间信封(实测 0.153.4):`NEW_TASK` / `MESSAGE` / `FINAL_ANSWER`
- * 都走它,`author`/`recipient` 是 `/root`、`/root/<task_name>` 这样的线程路径。
+ * multi-agent v2 的线程间信封:`NEW_TASK` / `MESSAGE` / `FINAL_ANSWER` 都走它,`author`/`recipient`
+ * 是 `/root`、`/root/<task_name>` 这样的线程路径。
  *
- * ⚠ 它**不是** message item:`role` 不存在,内容是一段 `input_text` 的元信息头
- * (`Message Type: …\n…Payload:\n`)加可选的 `encrypted_content` 正文。三类信封各自
- * 丢掉的后果与转换判据都在 converter.ts `convertAgentMessage` 头注释,别在这里复述。
+ * ⚠ 它不是 message item:没有 `role`,内容是 `input_text` 的元信息头(`Message Type: …\n…Payload:\n`)
+ * 加可选的 `encrypted_content` 正文。丢弃后果与转换判据见 converter.ts `convertAgentMessage`。
  */
 export interface ResponsesAgentMessageItem {
   type: 'agent_message';
@@ -136,13 +133,12 @@ export type ResponsesInputItem =
 /**
  * Responses 工具定义(扁平:name/description/parameters 在顶层)。
  *
- * `type` 实测有四种:`function`(标准)、`custom`(freeform,带 `format` 语法约束、
- * **无** `parameters`)、`namespace`(容器,子工具在 `tools`)、`web_search`(hosted)。
+ * `type` 有四种:`function`(标准)、`custom`(freeform,带 `format` 语法约束、无 `parameters`)、
+ * `namespace`(容器,子工具在 `tools`)、`web_search`(hosted)。
  *
- * ★ 新版 Codex 的 code mode 会把 function/custom 工具再折进一层名为 **`functions`** 的
- * namespace 容器(`{type:'namespace',name:'functions',tools:[…]}`),子工具形状不变。
- * 两套形态都要接得住;展不展开、为什么只展开这一个,见 converter.ts
- * `expandNamespaces`(唯一真相源)。
+ * ★ code mode 会把 function/custom 工具再折进一层 `functions` namespace 容器
+ * (`{type:'namespace',name:'functions',tools:[…]}`),子工具形状不变。两套形态都要接得住;展开规则见
+ * converter.ts `expandNamespaces`(唯一真相源)。
  */
 export interface ResponsesTool {
   type: string;
@@ -150,7 +146,7 @@ export interface ResponsesTool {
   description?: string;
   parameters?: Record<string, unknown>;
   strict?: boolean;
-  /** freeform 工具的语法约束(实测 `{type:'grammar',syntax:'lark',definition}`)。上游无对应通道,丢弃。 */
+  /** freeform 工具的语法约束(如 `{type:'grammar',syntax:'lark',definition}`)。上游无对应通道,丢弃。 */
   format?: { type?: string; syntax?: string; definition?: string };
   /** `type:'namespace'` 的子工具。展开规则见 converter.ts `expandNamespaces`。 */
   tools?: ResponsesTool[];
@@ -187,9 +183,8 @@ export interface ResponsesUsage {
   input_tokens_details: { cached_tokens: number };
   output_tokens: number;
   total_tokens: number;
-  // plugin 注入的命名空间扩展字段（`kiro_metering` / `kiro_derived`）。标准字段
-  // 以上方显式声明为准；索引签名只为 `addExtension` 的扩展开门。Codex serde
-  // 忽略未知字段，安全。
+  // plugin 注入的扩展字段(`kiro_metering` / `kiro_derived`):标准字段以上方声明为准,索引签名
+  // 只为 `addExtension` 开门。Codex serde 忽略未知字段。
   [key: string]: unknown;
 }
 

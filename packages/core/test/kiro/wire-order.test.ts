@@ -8,6 +8,11 @@ import { applyRetryHeaders } from '../../src/kiro/retry-executor.js';
 import { orderHeaders, wireTransport } from '../../src/kiro/wire-order.js';
 import { wireJson } from '../helpers/wire.js';
 
+/** 网关有意多发的 optout 头(隐私硬约束)之外的头名。 */
+function withoutOptout(names: readonly string[]): string[] {
+  return names.filter((n) => n !== 'x-amzn-codewhisperer-optout');
+}
+
 describe('header order and casing', () => {
   let server: http.Server;
   let url: string;
@@ -46,6 +51,37 @@ describe('header order and casing', () => {
     expect(raw).toEqual(order);
   });
 
+  it('does not let Node add a Connection header the capture does not have (Rust shell operations)', async () => {
+    // GetUsageLimits / OIDC 刷新由 Rust 外壳发,抓包里没有 Connection;头里没给时 Node 会自己补 keep-alive
+    const order = ['content-type', 'content-length', 'user-agent', 'host'];
+    await axios.post(url, '{}', {
+      headers: {
+        accept: false,
+        'accept-encoding': false,
+        host: 'example',
+        'user-agent': 'x',
+        'content-type': 'application/json',
+      },
+      transport: wireTransport(order),
+    });
+    expect(raw).toEqual(order);
+  });
+
+  it('every operation reaches the socket with exactly the captured header names', async () => {
+    const profile = getKiroClientProfile();
+    for (const op of Object.keys(profile.requests) as UpstreamOperation[]) {
+      const req = operationRequest(op, 'example', 'tok');
+      const headers = { ...req.headers };
+      applyRetryHeaders(headers, '00000000-0000-4000-8000-000000000000', 1, RETRY_HEADERS[op]);
+      // 按请求填的头由 provider 加(CreateResponse 的 profile、GAR 的模式),这里补上同名占位
+      if (op === 'createResponse') headers['x-amzn-kiro-profile'] = 'arn';
+      if (op === 'generateAssistantResponse') headers['x-amzn-kiro-mode-identifier'] = 'm';
+      await axios.post(url, '{}', { headers, transport: req.transport });
+      // GAR / InvokeMCP 多带 optout:有意的偏离(隐私硬约束,见 PITFALLS「kiro-cli V3(KAS)的 wire」)
+      expect(withoutOptout(raw), op).toEqual(withoutOptout(profile.requests[op].headerOrder ?? []));
+    }
+  });
+
   it('keeps headers the capture does not know about, at the end', () => {
     expect(Object.keys(orderHeaders({ extra: '1', B: '2', a: '3' }, ['A', 'b']))).toEqual([
       'A',
@@ -64,10 +100,7 @@ describe('header order and casing', () => {
       expect(names, op).toContain('authorization');
       // 有意多发的 optout 之外,静态头都应出现在抓到的顺序里
       const unknown = Object.keys(shape.headers).filter((h) => !names.includes(h));
-      expect(
-        unknown.filter((h) => h !== 'x-amzn-codewhisperer-optout'),
-        op,
-      ).toEqual([]);
+      expect(withoutOptout(unknown), op).toEqual([]);
     }
   });
 

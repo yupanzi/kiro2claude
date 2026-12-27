@@ -1,9 +1,8 @@
 /**
  * OpenAI `GET /openai/v1/models` 目录。
  *
- * 单一真相源复用 claude/models-catalog.ts 的 `MODELS`(GPT + Claude 全量),
- * 转成 OpenAI `/v1/models` 形状。`owned_by` 沿用条目自身的值(gpt→openai,
- * claude→anthropic)。OpenAI 端点服务全部模型,任意 OpenAI SDK 客户端可用。
+ * 复用 claude/models-catalog.ts 的 `MODELS`(GPT + Claude 全量)转成 OpenAI `/v1/models` 形状,
+ * `owned_by` 沿用条目自身的值(gpt→openai,claude→anthropic)。
  */
 
 import { MODELS } from '../claude/models-catalog.js';

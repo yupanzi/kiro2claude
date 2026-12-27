@@ -3,7 +3,6 @@ import { crc32 } from '../../../src/kiro/parser/crc.js';
 
 describe('crc32', () => {
   it('test_crc32_empty', () => {
-    // Empty data should produce 0
     expect(crc32(Buffer.alloc(0))).toBe(0);
   });
 

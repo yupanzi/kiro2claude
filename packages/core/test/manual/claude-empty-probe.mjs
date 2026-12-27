@@ -7,7 +7,7 @@ import { CLAUDE_MODEL } from './_harness.mjs';
 const base = process.env.K2C_PROBE_BASE ?? 'http://127.0.0.1:18931';
 const dockerBase = process.env.K2C_PROBE_DOCKER_BASE ?? 'http://host.docker.internal:18931';
 const image = process.env.K2C_CLAUDE_IMAGE ?? 'kiro2claude-cc:validation-latest';
-const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/empty-response-2026-09-07');
+const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/empty-response');
 await mkdir(reportDir, { recursive: true });
 const version = execFileSync('docker', ['run', '--rm', '--entrypoint', 'cat', image, '/etc/cc-version'], { encoding: 'utf8' }).trim();
 const cases = [

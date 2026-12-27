@@ -1,37 +1,21 @@
 /**
- * Static guard: `capacity_reason` is logged in exactly one place, and covers
- * every capacity wire shape the executor can see (the 429 body and the 5xx
- * body; the mid-stream `ThrottlingException` frame never reaches the executor,
- * so it carries no `capacity_reason` — see `MODEL_CAPACITY_REASONS`).
+ * Static guard: `capacity_reason` is logged in exactly one place and covers
+ * every capacity shape the executor sees (429 body and 5xx body; the mid-stream
+ * `ThrottlingException` frame never reaches the executor — see
+ * `MODEL_CAPACITY_REASONS`).
  *
- * ## Motivation
+ * 踩坑「跨模型对照」 counts capacity events with one query over this structured
+ * field instead of substring-matching `error` prose. Two ways to break it:
  *
- * 踩坑「跨模型对照」 exists because attributing an upstream model-capacity shortage used
- * to require substring-matching formatted `error` prose. `capacity_reason` is
- * the structured field that replaced that, so "count the capacity events today"
- * must be a single query over a single dimension.
+ *   1. **Double-count.** `claude/error-mapper` also holds `err.kind.reason`;
+ *      logging it there gives a 5xx event two lines and a 429 event one.
+ *   2. **Undercount.** The same condition arrives as 429
+ *      (`INSUFFICIENT_MODEL_CAPACITY`) and as 5xx (`MODEL_TEMPORARILY_UNAVAILABLE`).
+ *      Only 5xx is re-classified `overloaded`, yet 429 is the more common shape.
  *
- * Two ways to break that, both of which happened during development:
- *
- *   1. **Double-count.** `retry-executor` logs the field when it classifies the
- *      body; `claude/error-mapper` then has `err.kind.reason` in hand for free
- *      and it is tempting to log it again. That makes one 5xx capacity event
- *      emit two lines carrying the field while a 429 one emits a single line —
- *      so the 5xx shape silently gets double the weight of the 429 shape.
- *   2. **Undercount.** The upstream reports the *same* condition as a 429
- *      (`INSUFFICIENT_MODEL_CAPACITY`) and as a 5xx
- *      (`MODEL_TEMPORARILY_UNAVAILABLE`). Only the 5xx form is re-classified as
- *      `overloaded`, so it is easy to log the field only on that branch — and
- *      429 is the *more* common shape, so omitting it hides most of the event.
- *
- * The invariant that rules both out: the executor — the only layer holding both
- * the response body and the headers, and therefore the only one that can see a
- * 429 capacity body at all — is the sole owner of the field, and it logs it on
- * both branches.
- *
- * Textual on purpose: asserting this at runtime would mean driving two upstream
- * failure shapes through the executor with a logger spy, which pins the current
- * call sites rather than the "exactly one owner" property.
+ * So the executor — the only layer that sees a 429 capacity body — owns the
+ * field and logs it on both branches. Textual on purpose: a runtime logger spy
+ * would pin current call sites, not the "one owner" property.
  */
 
 import fs from 'node:fs';
@@ -43,12 +27,7 @@ import { SRC_ROOT, stripComments, walkTsFiles } from '../helpers/static-scan.js'
 /** The single file allowed to log `capacity_reason`, relative to `src/`. */
 const OWNER = 'kiro/retry-executor.ts';
 
-/**
- * Expected number of logging sites in the owner: the 429 branch and the
- * 408/5xx branch. Raise this deliberately — a new site means a new way for the
- * dimension to be counted, so it needs the same "is this double-counting?"
- * reasoning the header describes.
- */
+/** The 429 branch and the 408/5xx branch; a new site needs the header's double-count check. */
 const OWNER_SITES = 2;
 
 /** Count `capacity_reason:` used as an object key (not mentioned in prose). */

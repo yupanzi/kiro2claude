@@ -1,18 +1,12 @@
 /**
- * SQLite 凭据加载器测试
+ * SQLite 凭据加载器测试，核心是 `profile_arn` 的回退加载。
  *
- * 核心关注点：`profile_arn` 的回退加载路径。
+ * kiro-cli 不把选中的 CodeWhisperer Profile 写进 `auth_kv` 的 token JSON，而是写在
+ * `state` 表的 `api.codewhisperer.profile` 键下。只读 token JSON 时，IdC 流程下
+ * `credentials.profileArn` 恒为 undefined，`x-amzn-kiro-profile-arn` 头和 `getUsageLimits`
+ * 的 `profileArn` 参数都会被静默跳过，所以 loader 必须回退读 state 表。
  *
- * kiro-cli 并不把当前选中的 CodeWhisperer Profile 写进 `auth_kv` 的 token JSON
- * 里，而是写在另一张 `state` 表的 `api.codewhisperer.profile` 键下。若 loader
- * 只从 token JSON 取 `profile_arn`，IdC 流程下 `credentials.profileArn` 会恒为
- * undefined——provider 发请求时的 `x-amzn-kiro-profile-arn` header 和
- * `getUsageLimits` URL 的 `profileArn` 查询参数都会被静默跳过。因此 loader
- * 必须同时从 state 表回退读取 ARN。
- *
- * 这些测试在内存里 ad-hoc 构造一个和 kiro-cli 结构一致的 SQLite 库，然后
- * 调用真实的 `loadFromSqlite`，验证 loader 同时能读出 token 和 state 表的
- * profile ARN。
+ * 测试构造与 kiro-cli 结构一致的临时 SQLite 库，调用真实的 `loadFromSqlite`。
  */
 
 import fs from 'node:fs';
@@ -117,7 +111,7 @@ describe('loadFromSqlite — profile_arn resolution', () => {
       client_secret: 'test-client-secret',
       region: 'us-east-1',
     });
-    // THIS is where the profile ARN actually lives in kiro-cli.
+    // This is where kiro-cli actually stores the profile ARN.
     writeState(dbPath, 'api.codewhisperer.profile', {
       arn: 'arn:aws:codewhisperer:us-east-1:123456789012:profile/EXAMPLETEST01',
       profile_name: 'KiroProfile-us-east-1',
@@ -134,8 +128,7 @@ describe('loadFromSqlite — profile_arn resolution', () => {
     expect(credentials.refreshToken).toBe('aorAAAA-fake-refresh-token');
     expect(credentials.region).toBe('us-east-1');
 
-    // The main assertion: profileArn was lifted out of the `state` table,
-    // NOT the token JSON.
+    // profileArn comes from the `state` table, not the token JSON.
     expect(credentials.profileArn).toBe(
       'arn:aws:codewhisperer:us-east-1:123456789012:profile/EXAMPLETEST01',
     );
@@ -200,7 +193,6 @@ describe('loadFromSqlite — profile_arn resolution', () => {
     }
 
     const result = loadFromSqlite(dbPath);
-    // Loader should still succeed; profileArn is just undefined.
     expect(result).toBeDefined();
     expect(result?.credentials.profileArn).toBeUndefined();
   });

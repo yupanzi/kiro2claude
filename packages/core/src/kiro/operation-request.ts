@@ -1,7 +1,7 @@
 /**
  * 一个上游操作除 body 外的全部发送参数。按操作固定的东西(路径、静态头、头序、带哪几个重试头)都从
- * 这里取,调用点只给 host / token:逐个调用点自己拼,漏掉头序或重试头选项不会报错,只会悄悄发出一份
- * 没有任何真实客户端发过的请求。
+ * 这里取,调用点只给 host / token:调用点自己拼时漏掉头序或重试头不会报错,只会悄悄发出一份没有
+ * 真实客户端发过的请求。
  */
 
 import {
@@ -16,15 +16,15 @@ export interface RetryHeaderOptions {
   /** 声明给上游的最大 attempt 数。默认 `KIRO_MAX_ATTEMPTS`。 */
   maxAttempts?: number;
   /**
-   * 是否发 `x-amzn-kiro-attempt`。默认发。⚠ 置 false 不是风格选择:那是 Kiro 自定义头,
-   * 只在**抓到过**的端点上发——没有抓包证据就加,等于凭空改变客户端画像。
+   * 是否发 `x-amzn-kiro-attempt`。默认发。这是 Kiro 自定义头,只在**抓到过**的端点上发:
+   * 没有抓包证据就加,等于凭空改变客户端画像。
    */
   kiroAttemptHeader?: boolean;
   /** 是否发 AWS SDK 的 `amz-sdk-*`。默认发;CreateResponse 不经 AWS SDK,KAS 不发。 */
   sdkHeaders?: boolean;
 }
 
-/** 各操作带哪几个重试头(3.11.1 抓包);与 fixture 的 `headerOrder` 一致由 `wire-order.test.ts` 钉住。 */
+/** 各操作带哪几个重试头(照抓包);与 fixture 的 `headerOrder` 一致由 `wire-order.test.ts` 钉住。 */
 export const RETRY_HEADERS: Readonly<Record<UpstreamOperation, RetryHeaderOptions>> = {
   generateAssistantResponse: {},
   createResponse: { sdkHeaders: false },

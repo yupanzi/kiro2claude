@@ -2,24 +2,17 @@
 # ============================================================================
 # 构建约定
 # ----------------------------------------------------------------------------
-# - 本 Dockerfile 只针对 linux/amd64：官方 kiro-cli 有 arm64 发行版，但
-#   我们当前只锁定一个架构，避免多架构 manifest 的复杂度。如果要切换到
-#   arm64，把 KIRO2CLAUDE_CLI_ARCHIVE 和 FROM 里的 --platform 一起改掉就好。
-# - kiro-cli 版本的「唯一真相源」是 fixtures/kiro-cli-profile.json 的
-#   kiroCliVersion 字段。`ARG KIRO2CLAUDE_CLI_VERSION` 故意**没有**默认值——
-#   build 时必须由外部提供，确保版本号永远派生自 fixture，不可能漂移。
-# - 推荐入口：`pnpm docker:build`（或 `./scripts/docker-build.sh`），它会
-#   读 fixture 然后自动 `docker build --build-arg KIRO2CLAUDE_CLI_VERSION=<X>`。
-# - 直接跑 `docker build .` 会失败：URL 模板里的 ${KIRO2CLAUDE_CLI_VERSION}
-#   会变成空字符串，curl 拉 stable//kirocli-... 拿到 403。错误信息会提示
-#   改用 wrapper。这是 feature，不是 bug——强制走单一真相源。
-# - 下载 URL 是版本化的（`stable/${KIRO2CLAUDE_CLI_VERSION}/`），CDN 实测
-#   支持任意已发布版本。所以 build 永久锁定指定版本，上游 latest 升级也
-#   不会影响已有 build。fetcher 末尾的 `--version` 校验是"完整性兜底"——
-#   防 CDN 给错文件。
-# - 升级 kiro-cli 的流程：
+# - 只针对 linux/amd64（kiro-cli 有 arm64 发行版，只锁一个架构省掉多架构 manifest）；
+#   切 arm64 时把 KIRO2CLAUDE_CLI_ARCHIVE 和 FROM 里的 --platform 一起改。
+# - kiro-cli 版本的唯一真相源是 fixtures/kiro-cli-profile.json 的 kiroCliVersion。
+#   `ARG KIRO2CLAUDE_CLI_VERSION` 故意没有默认值，由 `pnpm docker:build`
+#   （或 `./scripts/docker-build.sh`）读 fixture 后传 `--build-arg KIRO2CLAUDE_CLI_VERSION=<X>`。
+# - 直接 `docker build .` 会在 fetcher 阶段失败并提示改用 wrapper，强制走单一真相源。
+# - 下载 URL 按版本分目录（`stable/${KIRO2CLAUDE_CLI_VERSION}/`），build 锁定指定版本，
+#   不受上游 latest 影响；fetcher 末尾的 `--version` 校验防 CDN 给错文件。
+# - 升级 kiro-cli：
 #     1) 本机升级 kiro-cli
-#     2) ./scripts/capture-kiro-cli.sh    （只更新 fixture，无副作用）
+#     2) ./scripts/capture-kiro-cli.sh    （只更新 fixture）
 #     3) pnpm docker:build                 （自动用新版本 build）
 #     4) git add fixtures/ && git commit
 # ============================================================================
@@ -31,10 +24,8 @@ ARG KIRO2CLAUDE_CLI_URL=https://prod.download.cli.kiro.dev/stable/${KIRO2CLAUDE_
 # ============================================================================
 # Stage 1: kiro-cli fetcher
 # ----------------------------------------------------------------------------
-# 单独一个 stage 下载并校验 kiro-cli，与 Node 编译阶段解耦：
-# - 下载失败不会污染 node_modules 缓存层
-# - 校验逻辑集中在这里，后续 stage 只需要 COPY 过去就行
-# - 版本校验失败时 RUN 指令立即退出，错误信息直接体现在 docker build 输出里
+# 单独一个 stage 下载并校验 kiro-cli，与 Node 编译解耦：下载失败不污染 node_modules
+# 缓存层，校验集中在这里，后续 stage 只 COPY 二进制。
 # ============================================================================
 FROM --platform=linux/amd64 debian:bookworm-slim AS kiro-cli-fetcher
 
@@ -42,9 +33,8 @@ ARG KIRO2CLAUDE_CLI_VERSION
 ARG KIRO2CLAUDE_CLI_ARCHIVE
 ARG KIRO2CLAUDE_CLI_URL
 
-# 早期校验：KIRO2CLAUDE_CLI_VERSION 必须非空。如果为空，URL 会变成
-# `stable//kirocli-...`，curl 拿到 403 但错误信息不直观——这里 fail-fast
-# 给出明确指引，让用户立刻知道走 wrapper 而不是猜 403 的来源。
+# KIRO2CLAUDE_CLI_VERSION 为空时 URL 变成 `stable//kirocli-...`，curl 只回一个费解的 403；
+# 这里 fail-fast 并指向 wrapper。
 RUN if [ -z "${KIRO2CLAUDE_CLI_VERSION}" ]; then \
       echo "" >&2; \
       echo "ERROR: ARG KIRO2CLAUDE_CLI_VERSION 未设置或为空。" >&2; \
@@ -71,12 +61,12 @@ RUN apt-get update \
 
 WORKDIR /opt/kiro-cli-src
 
-# 下载 + 解压 + 安装。3.x 的分发包是单个自包含二进制 `kiro-cli`(约 218MB,只依赖 glibc),
-# `--global` 以 root 装到 /usr/local/bin。`kiro-cli chat` 用的 runtime(约 450MB)打在二进制里,首次
-# 运行 chat 时才解到 `~/.local/share/kiro-cli/runtime`——网关只用 login / whoami,不会触发;只有开了
-# auto-capture 才会解,解到凭据卷里、重启后复用。
+# 下载 + 解压 + 安装。分发包是单个自包含二进制 `kiro-cli`(只依赖 glibc),`--global` 以 root
+# 装到 /usr/local/bin。`kiro-cli chat` 的 runtime 打在二进制里,首次运行 chat 时才解到
+# `~/.local/share/kiro-cli/runtime`:网关只用 login / whoami,不会触发;开了 auto-capture 才会解,
+# 解到凭据卷里、重启后复用。
 #
-# 防御:`test -x` 断言安装路径没变,变了就让 build 立即失败,而不是部署后 crash-loop。
+# `test -x` 断言安装路径没变,变了让 build 立即失败,而不是部署后 crash-loop。
 RUN set -eux; \
     curl --proto '=https' --tlsv1.2 -fsSL -o kiro-cli.zip "${KIRO2CLAUDE_CLI_URL}"; \
     unzip -q kiro-cli.zip; \
@@ -85,8 +75,7 @@ RUN set -eux; \
     test -x /usr/local/bin/kiro-cli || { echo "ERROR: install.sh 跑完了但 /usr/local/bin/kiro-cli 不存在或不可执行" >&2; ls -la /usr/local/bin; exit 1; }; \
     rm -rf /opt/kiro-cli-src
 
-# 运行 --version 校验：必须和 ARG KIRO2CLAUDE_CLI_VERSION 逐字节一致。
-# kiro-cli --version 的典型输出是 `kiro-cli 2.0.1`，取最后一个 token。
+# --version 必须和 ARG KIRO2CLAUDE_CLI_VERSION 逐字节一致。输出形如 `kiro-cli <version>`，取最后一个 token。
 RUN set -eux; \
     installed="$(/usr/local/bin/kiro-cli --version 2>&1 | awk '{print $NF}')"; \
     expected="${KIRO2CLAUDE_CLI_VERSION}"; \
@@ -106,8 +95,8 @@ RUN set -eux; \
 # ============================================================================
 # Stage 2: Backend Builder
 # ----------------------------------------------------------------------------
-# 安装依赖并编译 TypeScript。better-sqlite3 随包带预编译二进制，不需要编译工具链。
-# 顺便校验 fixtures/kiro-cli-profile.json 的 kiroCliVersion 与 ARG 一致。
+# 安装依赖并编译 TypeScript（better-sqlite3 随包带预编译二进制，不要编译工具链），
+# 并校验 fixtures/kiro-cli-profile.json 的 kiroCliVersion 与 ARG 一致。
 # ============================================================================
 FROM --platform=linux/amd64 node:24-bookworm-slim AS builder
 
@@ -115,18 +104,16 @@ ARG KIRO2CLAUDE_CLI_VERSION
 
 WORKDIR /build
 
-# 安装 pnpm（Node 24 镜像自带 npm；锁定与 package.json `packageManager` 同版本
-# 保证 lockfile 稳定，不依赖 corepack 签名校验的各种开关）
+# 安装 pnpm：与 package.json `packageManager` 同版本，保证 lockfile 稳定，不依赖 corepack
 RUN npm install -g pnpm@10.33.2
 
-# Monorepo workspace 布局:仓根是 workspace root,真正的 core 代码
-# 在 packages/core/。Docker build context 必须含 pnpm-workspace.yaml 与 packages/,
-# 否则 pnpm install 无法解析 workspace:* 协议依赖。
+# 仓根是 workspace root,core 在 packages/core/。build context 必须含 pnpm-workspace.yaml
+# 与 packages/,否则 pnpm install 解析不了 workspace:* 依赖。
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 
-# `--filter @kiro2claude/core...` 安装 core 包及其传递依赖(含 workspace:* 的 plugin-api)。
-# `--frozen-lockfile` 锁定到 pnpm-lock.yaml,build 永远 reproducible。
+# `--filter @kiro2claude/core...` 安装 core 及其传递依赖(含 workspace:* 的 plugin-api);
+# `--frozen-lockfile` 锁定到 pnpm-lock.yaml。
 RUN pnpm install --frozen-lockfile --filter '@kiro2claude/core...'
 
 # 编译 plugin-api(被 core 引用)+ core(输出落到 packages/core/dist/)。
@@ -136,8 +123,7 @@ RUN pnpm --filter '@kiro2claude/core...' run build
 # ---------------------------------------------------------------------------
 # 校验 fixture 与 ARG KIRO2CLAUDE_CLI_VERSION 一致
 # ---------------------------------------------------------------------------
-# 把 fixture 复制到 builder，用 node 解析 JSON 比较字段值。这里故意不依
-# 赖 jq 之类的额外工具，node 本身就在 builder stage 里了。
+# 用 builder 里现成的 node 解析 fixture，不额外装 jq。
 COPY fixtures ./fixtures
 RUN set -eux; \
     fixture_version="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("fixtures/kiro-cli-profile.json","utf-8")).kiroCliVersion || "")')"; \
@@ -162,16 +148,14 @@ RUN pnpm --filter '@kiro2claude/core' deploy --prod --legacy /deploy
 # ============================================================================
 # Stage 3: Runtime
 # ----------------------------------------------------------------------------
-# 仅包含运行所需的 node_modules + 编译产物 + kiro-cli 二进制 + fixture。
-# 不带任何编译工具链。
+# 只含运行所需的 node_modules + 编译产物 + kiro-cli 二进制 + fixture，不带编译工具链。
 # ============================================================================
 FROM --platform=linux/amd64 node:24-bookworm-slim AS runtime
 
 ARG KIRO2CLAUDE_CLI_VERSION
-# org.opencontainers.image.source 让 ghcr 自动把 package 关联到本 repo:
-# GITHUB_TOKEN 只对「已关联 repo」的 package 有写权限,缺这个 label 时首次
-# 推送一个全新 package 会 403 Forbidden。默认指向本仓,CI/fork 由 --build-arg
-# 覆盖成当前 repo(见 .releaserc.json publishCmd 传 $GITHUB_REPOSITORY)。
+# org.opencontainers.image.source 让 ghcr 把 package 关联到 repo:GITHUB_TOKEN 只对已关联
+# repo 的 package 有写权限,缺这个 label 首次推送新 package 会 403。默认指向本仓,
+# CI / fork 由 --build-arg 覆盖(.releaserc.json publishCmd 传 $GITHUB_REPOSITORY)。
 ARG KIRO2CLAUDE_IMAGE_SOURCE=https://github.com/yupanzi/kiro2claude
 
 # tini 用于优雅处理信号;curl 用于 HEALTHCHECK(slim 镜像不自带)。
@@ -193,19 +177,17 @@ COPY --from=builder --chown=kiro:kiro /deploy/dist ./dist
 COPY --from=builder --chown=kiro:kiro /deploy/node_modules ./node_modules
 COPY --from=builder --chown=kiro:kiro /deploy/package.json ./package.json
 COPY --from=builder --chown=kiro:kiro /build/fixtures ./fixtures
-# capture-kiro-cli.sh 在启动期由 auto-capture 调用，必须打进 runtime 镜像。
-# auto-capture.ts 的 findCaptureScript() 按 `/app/scripts/` 查找，布局要和
-# src/ 开发模式（仓库根的 scripts/）对齐
+# capture-kiro-cli.sh 由启动期 auto-capture 调用，必须打进 runtime 镜像；
+# findCaptureScript() 按 `/app/scripts/` 查找，与开发态仓库根的 scripts/ 布局对齐
 COPY --chown=kiro:kiro scripts ./scripts
 
 # 从 fetcher 阶段复制 kiro-cli 二进制,容器内 auto-capture 就能直接 spawn
 COPY --from=kiro-cli-fetcher /usr/local/bin/kiro-cli /usr/local/bin/kiro-cli
 
 # 数据目录：
-#   - /data：通用工作目录，供用户按需挂载（例如放日志、导出文件等）
-#   - /home/kiro/.local/share/kiro-cli：kiro-cli 在 Linux 下的标准 SQLite DB
-#     位置（device code flow 凭据 + bootstrap-login 使用）。提前以 kiro
-#     用户身份建好整条目录链，用户只挂载一个命名卷到这里即可持久化
+#   - /data：通用工作目录，按需挂载（日志、导出文件等）
+#   - /home/kiro/.local/share/kiro-cli：kiro-cli 在 Linux 下的标准 SQLite DB 位置（device flow
+#     凭据 + bootstrap-login）。提前以 kiro 用户建好目录链，挂一个命名卷到这里即可持久化
 RUN mkdir -p /data /home/kiro/.local/share/kiro-cli \
  && chown -R kiro:kiro /data /home/kiro/.local
 
@@ -216,19 +198,16 @@ WORKDIR /data
 EXPOSE 8080
 
 # 默认：
-#   - 容器内 auto-capture 关闭。镜像里有 kiro-cli,打开也能跑(对着本地 mock 抓,不消耗额度),
-#     但启动要多等约 12 秒、首次还要往凭据卷里解约 450MB 的 runtime;fixture 与镜像里的 kiro-cli
-#     同版本(build 时校验),通常没必要。失败会优雅降级到 fixture / FALLBACK_PROFILE
-#     (见 src/kiro/auto-capture.ts 和 client-profile.ts),只打 warn。
-#   - HOME=/home/kiro 必须显式设置:USER 是 kiro(uid 1001),但 docker 默认 HOME=/root。
-#     kiro-cli login 按 $HOME 把凭据写到 $HOME/.local/share/kiro-cli/data.sqlite3,
-#     不设则写到 /root/...,而 core 从绝对路径 KIRO2CLAUDE_SQLITE_DB_PATH 的
-#     /home/kiro/... 读 + 卷也只挂这里 → 路径错位:login 成功却"加载凭据失败"、
-#     挂载点恒空、容器无限重启。两者必须同源 /home/kiro。
-#   - KIRO2CLAUDE_SQLITE_DB_PATH 指向 kiro 用户的默认 kiro-cli SQLite 位置,用户
-#     只需挂载卷到 /home/kiro/.local/share/kiro-cli 即可完成持久化
-#   - 如果配合 KIRO2CLAUDE_LOGIN_START_URL,首次启动会 spawn kiro-cli login 完成
-#     device flow 认证；后续重启因 SQLite DB 已存在会跳过
+#   - 容器内 auto-capture 关闭:fixture 与镜像里的 kiro-cli 同版本(build 时校验),通常没必要;
+#     打开也能跑(对着本地 mock,不耗额度),但启动变慢、首次还要往凭据卷里解 runtime。
+#     失败降级到 fixture / FALLBACK_PROFILE(见 src/kiro/auto-capture.ts 和 client-profile.ts),只打 warn。
+#   - HOME=/home/kiro 必须显式设:USER 是 kiro(uid 1001),docker 默认 HOME=/root。kiro-cli login
+#     按 $HOME 写凭据,不设则写到 /root/...,而 core 读的 KIRO2CLAUDE_SQLITE_DB_PATH 与卷都在
+#     /home/kiro/... → login 成功却"加载凭据失败"、容器无限重启。
+#   - KIRO2CLAUDE_SQLITE_DB_PATH 指向 kiro 用户的默认 SQLite 位置,挂卷到
+#     /home/kiro/.local/share/kiro-cli 即持久化
+#   - 配合 KIRO2CLAUDE_LOGIN_START_URL,首次启动 spawn kiro-cli login 走 device flow;
+#     SQLite DB 已存在则跳过
 ENV NODE_ENV=production \
     LOG_LEVEL=info \
     KIRO2CLAUDE_CLI_VERSION=${KIRO2CLAUDE_CLI_VERSION} \
@@ -243,8 +222,7 @@ LABEL org.opencontainers.image.title="kiro2claude" \
       org.opencontainers.image.source="${KIRO2CLAUDE_IMAGE_SOURCE}" \
       kiro2claude.kiro-cli.version=${KIRO2CLAUDE_CLI_VERSION}
 
-# Health check：每 30 秒探测 /health，3 秒超时，启动后 10 秒开始，连续 3 次
-# 失败标记 unhealthy。K8s 环境下通常由 livenessProbe 接管，此指令不生效。
+# Health check：K8s 下通常由 livenessProbe 接管，此指令不生效。
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:${KIRO2CLAUDE_PORT:-8080}/health || exit 1
 

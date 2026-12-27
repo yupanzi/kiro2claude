@@ -1,13 +1,10 @@
 /**
- * 非流式响应归约器(纯函数,无 I/O)。
+ * 非流式响应归约器(纯函数,无 I/O):event-stream body → `ReducedAttempt`。
+ * 帧解码 → 累积 text/tool/reasoning/metering → 泄漏工具调用救援(坑「工具调用文本泄漏」)
+ * → stop_reason 定稿 → silent-failure 判定。
  *
- * 把上游一次性返回的 event-stream body(Buffer)归约成「完全后处理」的
- * `ReducedAttempt`:帧解码 → 累积 text/tool/reasoning/metering → 泄漏工具调用救援
- * (坑「工具调用文本泄漏」) → stop_reason 定稿 → silent-failure 判定。
- *
- * Claude 非流式 handler 与 OpenAI 非流式 handler 共用这套语义,只在「重试循环 +
- * 计费 hook + 响应体形状」上分叉。归约逻辑(含救援这类敏感代码)只有一份真相源,
- * 两端自动同步,杜绝漂移。测试见 `midstream-error` / `empty-retry` / `reasoning-native`。
+ * Claude 与 OpenAI 非流式 handler 共用,只在重试循环 / 计费 hook / 响应体形状上分叉。
+ * 测试见 `midstream-error` / `empty-retry` / `reasoning-native`。
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -64,7 +61,6 @@ export function reduceKiroResponse(
 ): ReducedAttempt {
   const log = getLogger();
 
-  // Parse event stream
   const decoder = createUpstreamDecoder(upstream);
   let decodeError: PendingUpstreamError | undefined;
   try {
@@ -79,11 +75,9 @@ export function reduceKiroResponse(
   const toolUseSequence = new ToolUseSequence();
   let hasToolUse = false;
   /**
-   * 已宣告但从未收到 `isComplete` 的 tool_use id —— 流式 `pendingToolCalls` 的
-   * 非流式拼写(红线:语法同源还不够,**终态判定也必须同源**)。
-   *
-   * 这边残缺调用会被直接丢弃(只在 isComplete 时 push),不会吐出残缺 JSON;但
-   * `hasToolUse` 在**宣告时**就置位,不修正则终态是 `tool_use` 却一个 block 都没有。
+   * 已宣告但从未收到 `isComplete` 的 tool_use id,对应流式 `pendingToolCalls`(红线:**终态判定
+   * 也必须同源**)。残缺调用本就不 push;但 `hasToolUse` 在宣告时就置位,不修正则终态是
+   * `tool_use` 却一个 block 都没有。
    */
   const incompleteToolIds = new Set<string>();
   let stopReason = 'end_turn';
@@ -91,27 +85,22 @@ export function reduceKiroResponse(
   let sawMetadata = false;
   let contextInputTokens: number | undefined;
   let kiroMetering: KiroMeteringData | undefined;
-  // 原生 reasoning 累积;text/signature 决定是否有可 surface 的 thinking。
   let reasoningText = '';
   let reasoningSignature: string | undefined;
   // 与流式 StreamContext 同源:GPT / ergo 的签名推理帧只累积、不作为 thinking(见 opaque-reasoning.ts)
   const opaqueAcc = OpaqueReasoningAccumulator.forModel(model);
 
-  // Collect tool call incremental JSON
   const toolJsonBuffers = new Map<string, string>();
   /**
-   * 上游发过 tool-input 字节吗(含最终被截断的那些)。流式把这些字节计进
-   * `outputTokens`,于是 `StreamContext.hasContent()` 为真;非流式没有 token 计数,
-   * 用这个布尔补齐同一个谓词的对应项(见下面的 `hasContent`)。
+   * 上游发过 tool-input 字节吗(含被截断的)。流式把它们计进 `outputTokens`;非流式没有 token
+   * 计数,用这个布尔补齐 `hasContent` 的同一项。
    */
   let sawToolInputBytes = false;
   const eventCounts = new Map<string, number>();
-  // 上游宣告过的 tool_use 名字(含没吐完参数的空壳帧)——空流诊断线索
+  // 上游宣告过的 tool_use 名字(含空壳帧)——空流诊断线索
   const announcedToolNames = new Set<string>();
-  // 上游 mid-stream Error/Exception 帧(非 ContentLength)。命中 → drain 后明确
-  // 报错(retryable→503 / fatal→502),而非静默返回部分内容或被误判成空流。
+  // mid-stream Error/Exception 帧(非 ContentLength):drain 后明确报错,不静默返回部分内容。
   let upstreamError: PendingUpstreamError | undefined;
-  // 未识别 event-type(前向兼容诊断,进「完成」日志)
   const unknownEventTypes = new Set<string>();
 
   for (const result of decoder.drainAll()) {
@@ -168,7 +157,6 @@ export function reduceKiroResponse(
         hasToolUse = true;
         announcedToolNames.add(toolNameMap.get(event.name) ?? event.name);
 
-        // Accumulate tool JSON input
         let buffer = toolJsonBuffers.get(event.toolUseId) ?? '';
         buffer += event.input;
         toolJsonBuffers.set(event.toolUseId, buffer);
@@ -178,7 +166,6 @@ export function reduceKiroResponse(
         if (event.isComplete) incompleteToolIds.delete(event.toolUseId);
         else incompleteToolIds.add(event.toolUseId);
 
-        // If complete tool call, add to list
         if (event.isComplete) {
           const originalName = toolNameMap.get(event.name) ?? event.name;
           let input: Record<string, unknown> | string;
@@ -218,8 +205,7 @@ export function reduceKiroResponse(
       }
 
       case 'Error':
-        // 上游 error 帧:记日志 + 分类(retryable),drain 后明确报错——不能静默吞掉
-        // (无日志、无客户端错误)。
+        // 记日志 + 分类,drain 后明确报错,不能静默吞掉。
         log.error({
           msg: 'received error event from upstream (non-stream)',
           error_code: event.errorCode,
@@ -269,13 +255,9 @@ export function reduceKiroResponse(
   upstreamError ??= decodeError;
   if (decodeError && upstreamError) upstreamError.bodyReadFailed = true;
 
-  // 泄漏工具调用文本救援：上游偶发把模型的工具调用当纯文本发下来（而非
-  // toolUseEvent）。对聚合后的完整文本做一次检测,格式完整的泄漏块转成
-  // 真正的 tool_use block（名字经 toolNameMap 反映射）,其余文本原样保留
-  // ——包括结构悬空的截断尾巴（永不丢弃,见 tool-call-text.ts 文件头）,
-  // 因此 rescued.text 变化 ⟺ 有完整调用被救援。放在 stop_reason 判定和
-  // silent-failure 检测之前:纯泄漏 turn 救援后 stop_reason 应为 tool_use,
-  // 且不算空响应。
+  // 泄漏工具调用救援:对聚合后的完整文本检测一次,完整的泄漏块转成 tool_use(名字经
+  // toolNameMap 反映射),其余文本原样保留(含悬空尾巴,见 tool-call-text.ts 文件头)。
+  // 放在 stop_reason 定稿与判空之前:纯泄漏 turn 救援后应为 tool_use,且不算空响应。
   if (rescueRegistry && textContent) {
     const rescued = extractToolCallsFromCompleteText(textContent, rescueRegistry);
     if (rescued.calls.length > 0) {
@@ -297,34 +279,26 @@ export function reduceKiroResponse(
     }
   }
 
-  // Derive implicit terminals without overriding an explicit upstream stop.
-  // Match the streaming path for a response that ends with thinking only: it
-  // is truncated from the client's perspective, so use max_tokens and add the
-  // same harmless text placeholder required by downstream clients.
-  // 判据与流式 `thinkingExtracted` 同源:有 text 或 signature 的原生帧(signature-only 也算)。
+  // Derive implicit terminals without overriding an explicit upstream stop. Thinking-only
+  // responses are truncated from the client's view: max_tokens + a harmless text placeholder,
+  // same as streaming. 判据同流式 `thinkingExtracted`(signature-only 也算)。
   const hasSurfaceableThinking = !!(reasoningText || reasoningSignature);
-  // 与流式同一个谓词(`computeHasContent`,定义在 stream.ts):这里只填「没有 token
-  // 计数」这条路径上的观测值。分项少一个就会让同一份上游字节在两条路径上分叉,故
-  // 分项集合是 `ContentPresence` 这个类型而非注释里的约定——加项时这里编译不过。
+  // 与流式同一个谓词 `computeHasContent`;分项集合由 `ContentPresence` 类型钉住,加项时这里编译不过。
   const hasContent = computeHasContent({
     sawOutputBytes: textContent !== '' || sawToolInputBytes,
     thinkingExtracted: hasSurfaceableThinking,
     sawCompletedToolUse: toolUses.length > 0,
   });
   if (stopReason === 'end_turn') {
-    // ★ 截断的 tool_use 不能谎报 `tool_use`(与流式 `generateFinalEvents` 同源)。
-    // 残缺调用在上面已被丢弃,报 tool_use 会让客户端等一个不存在的工具调用。
-    // ⚠ `hasContent` 是必要守卫、且必须是**完整**的那一份:只发过「有名字、零 input」
-    // 空壳帧的纯截断三项皆假 → 留在判空路径(与流式「空壳帧 = 确定性空流」同源);
-    // 但凡有过文本 / input 分片 / thinking / 已完成调用,都要走这里。只看
-    // `toolUses.length > 0` 会让「先说一段话再宣告工具然后断流」落进下面的
-    // `else if (hasToolUse)` → 终态 `tool_use` 却一个 block 都没有(OpenAI 侧更糟:
-    // `finish_reason:"tool_calls"` 而无 `tool_calls` 字段),而流式对同一份字节报
-    // `max_tokens`。
+    // ★ 截断的 tool_use 不能谎报 `tool_use`(同流式 `generateFinalEvents`):残缺调用已丢弃,
+    // 报 tool_use 会让客户端等一个不存在的调用。
+    // ⚠ 守卫必须是**完整**的 `hasContent`:只有空壳帧的纯截断三项皆假 → 留在判空路径(同流式
+    // 「空壳帧 = 确定性空流」);有过文本 / input 分片 / thinking / 已完成调用都走这里。只看
+    // `toolUses.length > 0` 会让「先说话再宣告工具然后断流」落进 `else if (hasToolUse)` → 终态
+    // `tool_use` 却没有 block(OpenAI 侧 `finish_reason:"tool_calls"` 而无 `tool_calls`)。
     if (incompleteToolIds.size > 0 && hasContent) {
       stopReason = 'max_tokens';
-      // 残缺调用已被丢弃 → 「只发过 input 分片、没有文本」的形态会产出 `content: []`。
-      // 与下面 thinking-only 分支同一处理:补一个无害占位符,别给客户端空 content。
+      // 只发过 input 分片、没有文本 → 会产出 `content: []`;同 thinking-only 分支补无害占位符。
       const producesBlock = !!(
         textContent ||
         reasoningText ||
@@ -339,9 +313,8 @@ export function reduceKiroResponse(
         tool_names: [...announcedToolNames],
       });
     } else if (!sawMetadata && hasContent && upstreamError === undefined) {
-      // ★ 正文在帧边界干净 EOF(与流式 `generateFinalEvents` 同源,理由见 stream.ts
-      // `sawMetadata` 字段注释)。必须排在 `hasToolUse` 之前:已完成的调用若后面还有
-      // 没到的兄弟调用,报 `tool_use` 会让客户端只执行一半就当轮次结束。
+      // ★ 正文在帧边界干净 EOF(同流式,理由见 stream.ts `sawMetadata`)。必须排在 `hasToolUse`
+      // 之前:后面可能还有没到的兄弟调用,报 `tool_use` 会让客户端只执行一半。
       stopReason = 'max_tokens';
       if (textContent === '' && toolUses.length === 0) textContent = ' ';
       log.warn({
@@ -357,13 +330,8 @@ export function reduceKiroResponse(
     }
   }
 
-  // Silent-failure detection: upstream occasionally returns a 200 OK
-  // event-stream body that decodes into zero content frames. 判空 = 无 text、
-  // 无 toolUses、无 thinking;但排除 model_context_window_exceeded / max_tokens
-  // 这两个带空 content 的合法终止信号。
-  //
-  // 复用 `hasSurfaceableThinking` 而不是把它的项再拼一遍:多一种拼法,
-  // 将来加第四种 thinking 来源时就会漏掉其中一处。
+  // Silent failure: 200 OK with zero content frames. 排除 model_context_window_exceeded /
+  // max_tokens 这两个带空 content 的合法终止。复用 `hasSurfaceableThinking`,别再拼一遍。
   const silentFailure =
     textContent === '' &&
     toolUses.length === 0 &&

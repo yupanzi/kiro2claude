@@ -1,6 +1,6 @@
 # Claude Code 兼容性测试 harness
 
-开发 / 测试用的 Docker harness(shell + Dockerfile,不是 runtime 插件,不随镜像发布):在容器里跑真实的 Claude Code CLI,经网关打上游。与 [`tools/codex/`](../codex/) 对称。两条用法:
+开发 / 测试用的 Docker harness(不是 runtime 插件,不随镜像发布):在容器里跑真实 Claude Code CLI,经网关打上游。与 [`tools/codex/`](../codex/) 对称。两条用法:
 
 - **交互式** — `./run.sh` 起一个真实的 CC REPL,人工点验
 - **自动化** — `./test.sh` 跑 headless 用例,见 [自动化测试](#自动化测试)
@@ -44,9 +44,9 @@ tools/claude-code/
 
 ## Claude Code 版本
 
-`VERSION` 默认是字面量 `latest`,build 时 `npm install -g @anthropic-ai/claude-code@latest`。实际拉到的版本写在容器内 `/etc/cc-version`,这是唯一可信的版本来源(`docker run --rm --entrypoint cat IMAGE /etc/cc-version`)。
+`VERSION` 默认是字面量 `latest`,build 时 `npm install -g @anthropic-ai/claude-code@latest`。实际拉到的版本写在容器内 `/etc/cc-version`,以它为准(`docker run --rm --entrypoint cat IMAGE /etc/cc-version`)。
 
-docker 会缓存 `RUN npm install -g ...@latest` 这层,所以 latest 模式下 `run.sh` / `test.sh` 自动给 `docker build` 加 `--pull --no-cache`;固定版本号改变 build-arg,天然触发重建。镜像 tag 跟随版本:交互式 `kiro2claude-cc:<version>`,测试 `kiro2claude-cc-test:<version>`,互不干扰。
+docker 会缓存 `RUN npm install -g ...@latest` 这层,所以 latest 模式下 `run.sh` / `test.sh` 自动给 `docker build` 加 `--pull --no-cache`;固定版本号会改变 build-arg,自然触发重建。镜像 tag 跟随版本:交互式 `kiro2claude-cc:<version>`,测试 `kiro2claude-cc-test:<version>`。
 
 锁定版本(`X.Y.Z` 换成实际 semver,可用 `npm view @anthropic-ai/claude-code versions --json` 查):
 
@@ -69,13 +69,13 @@ cat /etc/cc-version
 ## 已知的客户端侧行为
 
 - **判定不能只看 `subtype:"success"`**:headless(`-p --output-format json`)下,持续故障的终态同样带 `subtype:"success"`,但 `is_error:true` 且退出码为 1。判定必须联合退出码、`is_error`、工作区里的实际产物、网关状态码与流内终态,`test.sh` 与 `test/manual/` 的探针都这么做。
-- **Unicode 转义改写**:Claude Code 会把工具参数里字面的 `\u0000` / `\u000a` JSON 转义还原成真实 NUL / LF(直连 Anthropic 也复现),网关侧无解,见根 README「已知限制」。
+- **Unicode 转义改写**:Claude Code 会把工具参数里字面的 `\u0000` / `\u000a` JSON 转义还原成真实 NUL / LF(直连 Anthropic 同样如此),网关侧无解,见根 README「已知限制」。
 - **headless 的 init 工具清单本来就没有 Glob / Grep / TodoWrite**,别当网关问题。
-- **验收长会话**:阶段超时放到 60 分钟,上游慢时短窗口超时不是转换层问题;headless 验 AskUserQuestion 走 `--permission-prompt-tool stdio` 的 `can_use_tool` 控制消息。
+- **验收长会话**:阶段超时放到 60 分钟,上游慢时的短窗口超时不是转换层问题;headless 验 AskUserQuestion 走 `--permission-prompt-tool stdio` 的 `can_use_tool` 控制消息。
 
 ## 自动化测试
 
-`test.sh` 用真实的 Claude Code CLI 经网关跑一组 headless 用例,覆盖 `packages/core/test/e2e/live.test.ts` 没覆盖到的真客户端 wire 兼容性。
+`test.sh` 用真实 Claude Code CLI 经网关跑一组 headless 用例,覆盖 `packages/core/test/e2e/live.test.ts` 之外的真客户端 wire 兼容性。
 
 前置:网关已在本地 `:8080` 启动(`test.sh` 先 probe `/health`,失败立即报错;传 `-u` 时探测同一 origin 的 `/health`);宿主机有 `docker` / `jq` / `curl`;仓库根 `.env` 里有 `KIRO2CLAUDE_API_KEY`(或 `-t` 显式传)。
 
@@ -97,4 +97,4 @@ cat /etc/cc-version
 
 **网络**:不传 `-u` 时,Linux 用 `--network host` + `http://127.0.0.1:8080/claude`,macOS 用 bridge + `--add-host=host.docker.internal:host-gateway` + `http://host.docker.internal:8080/claude`;macOS 上传 `127.0.0.1` / `localhost` 类的 URL 会被拒绝。
 
-**清理**:容器命名 `kiro2claude-cc-test-*`,每个 case `--rm`;`trap INT TERM EXIT` 兜底删残留的同前缀容器(即便上次崩了)、`03-tool-use` 的临时 workspace(`kiro2claude-cc-ws-*`)与 stderr 临时文件。
+**清理**:容器命名 `kiro2claude-cc-test-*`,每个 case `--rm`;`trap INT TERM EXIT` 兜底删同前缀的残留容器(含上次崩溃留下的)、`03-tool-use` 的临时 workspace(`kiro2claude-cc-ws-*`)与 stderr 临时文件。

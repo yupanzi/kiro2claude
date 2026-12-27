@@ -138,7 +138,7 @@ describe('deriveKiroUsage — unknown / thinking variants', () => {
 });
 
 // ============================================================================
-// 带未命中溢价的 Kiro 计价(`kiro.missPremium`):opus-5.5(2026-09-27)、sonnet-5.5(2026-10-07)直打标定
+// 带未命中溢价的 Kiro 计价(`kiro.missPremium`):opus-5.5、sonnet-5.5 直打标定
 // ============================================================================
 // claude-rate-probe.ts:cold = 新前缀首发;warm = 同前缀第二轮;warm+new(opus-5.5)= 命中前缀 + 12K 新内容。
 // 输出 "OK" 按 2 个 token 计。COLD 行 = [label, total tokens (contextUsage), credits]。
@@ -261,7 +261,7 @@ describe('deriveKiroUsage — sonnet-5', () => {
 // ============================================================================
 // haiku-5.5:Kiro 计价 = Anthropic 标价 × 0.4617,命中 0.1×,prompt 超过 100K 整单 ×5
 // ============================================================================
-// 2026-10-24 直打标定(thinking disabled / adaptive low,输出 "OK" / "OK AGAIN" 按 1 / 3 个 token 计)。
+// 直打标定(thinking disabled / adaptive low,输出 "OK" / "OK AGAIN" 按 1 / 3 个 token 计)。
 // 上游自带约 6442 token 的前缀,同账号连发时恒命中,所以冷请求应反演出约这么多命中而不是 0。
 // 行 = [label, total tokens (contextUsage), 可见输出, credits]。
 
@@ -339,7 +339,7 @@ describe('deriveKiroUsage — haiku-5.5 (标价同构 + 100K 分档)', () => {
 });
 
 // ============================================================================
-// GPT-5.6 branch: cache inverted from credits, cost anchored (calibrated 2026-09-23)
+// GPT-5.6 branch: cache inverted from credits, cost anchored
 // ============================================================================
 // 直打 KiroRuntimeService 标定(effort=none、单词输出):cold = 新 conversationId;warm1 =
 // 同会话续一轮(上一请求 13626 token 全命中 + 新增 17);resend = 同会话原样重发。
@@ -407,14 +407,14 @@ describe('deriveKiroUsage — GPT branch (cache inverted, cost anchored)', () =>
   });
 
   it('同一请求 terra / luna:credits 比等于倍率比,反演出同样的命中', () => {
-    // 2026-10-24 同一文档、各自新会话直打
+    // 同一文档、各自新会话直打
     const terra = deriveKiroUsage('gpt-5.6-terra', 6618, 1, 0.2236597291873964);
     const luna = deriveKiroUsage('gpt-5.6-luna', 6618, 1, 0.060998107960199006);
     expect(luna.cacheReadInputTokens).toBe(terra.cacheReadInputTokens);
   });
 
   it('prompt 超过 272K 整单 ×2(命中也翻倍):同会话越线的一单仍拆出上一请求全量命中', () => {
-    // 2026-10-24 luna 同一 conversationId 三轮:A 冷 264,584;C 加 518 仍低于 272K;B 再加 15K 越线
+    // luna 同一 conversationId 三轮:A 冷 264,584;C 加 518 仍低于 272K;B 再加 15K 越线
     const cold = deriveKiroUsage('gpt-5.6-luna', 264_584, 1, 2.6329583069651736);
     expect(cold.cacheReadInputTokens).toBe(0);
     const below = deriveKiroUsage('gpt-5.6-luna', 265_102, 1, 0.2688226051741293);
@@ -658,7 +658,7 @@ describe('deriveKiroUsage — upstream cost floor', () => {
 });
 
 // ============================================================================
-// amazon-ergo: same inversion as GPT, its own rates (calibrated 2026-12-17)
+// amazon-ergo: same inversion as GPT, its own calibrated rates
 // ============================================================================
 
 describe('deriveKiroUsage — amazon-ergo', () => {

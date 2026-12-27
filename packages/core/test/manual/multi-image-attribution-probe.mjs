@@ -9,8 +9,8 @@
  * order. Each row sends two 720×200 six-digit images and asks for JSON so the answer is
  * mechanically checkable:
  *   A-natural  two parallel image-returning tool calls, results in call order
- *   A-reverse  same, results in reverse order — before canonicalizeToolResultOrder both
- *              Claude and GPT-5.6 swapped the answers
+ *   A-reverse  same, results in reverse order — guards canonicalizeToolResultOrder (without
+ *              it the answers swap)
  *   B          "LEFT:" <img> "RIGHT:" <img> interleaved labels in one user message
  *   C (info)   two byte-identical images, "how many attachments?" — not asserted: token
  *              accounting shows both are delivered, GPT-5.6 still answers 1 (model judgement)
@@ -18,7 +18,7 @@
  *              attachment order — probes whether images[] order survives at that count
  *   E-cc       K2C_MANY parallel `Read` calls with opaque ids, each tool result is one image and
  *              the file name lives only in the tool_use input (Claude Code shape). Without the
- *              content legend both models scrambled 4/4 (2026-09-09); this row guards the legend
+ *              content legend both models scramble the attribution; this row guards the legend
  *   E-codex    one `exec` call whose single tool result interleaves `text(path)` / image
  *              (Codex code-mode shape); the same legend applies
  */

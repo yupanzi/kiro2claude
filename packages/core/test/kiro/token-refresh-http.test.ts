@@ -1,45 +1,18 @@
 /**
- * End-to-end HTTP contract tests for `refreshToken` (AWS SSO OIDC).
+ * End-to-end HTTP contract for `refreshToken` (AWS SSO OIDC).
  *
- * ## Why this file exists (vs. the pure-type contract tests in
- * `test/kiro/model/token-refresh.test.ts`)
- *
- * The pure-type tests only validate that the TS `TokenRefreshRequest` /
- * `TokenRefreshResponse` type definitions and their default JSON.stringify /
- * JSON.parse behavior match the camelCase wire format. They cannot catch bugs
- * where production code **bypasses the type** — e.g., hand-writing a body
- * literal without a type annotation, or hand-writing a snake_case field
- * mapping in the response parser (both of which shipped and caused the
- * "invalid_client" + "Refreshed token is still invalid or expired" outage).
- *
- * This file closes that gap by mocking `axios.create`, invoking the real
- * `refreshToken` entrypoint, and:
- *
- * 1. Capturing the request body that would have gone to AWS SSO OIDC, and
- *    asserting its key set matches what Smithy expects.
- * 2. Feeding a realistic camelCase response back through the parser and
- *    asserting the returned `KiroCredentials` has a valid `accessToken` and
- *    an updated `expiresAt` — i.e. `isTokenExpired` would return false.
- *
- * ## Why this is worth the mock setup
- *
- * The IdC refresh path is the most fragile surface in the project: both
- * the request body and the response body must use camelCase field names
- * (AWS SSO OIDC is Smithy-based), and both have shipped broken at
- * different times. Each failure mode was silent — the request went out
- * and AWS rejected it, or the response came back and fields were silently
- * undefined. Running these tests in CI guarantees neither direction can
- * regress into snake_case without breaking the build.
+ * The pure-type tests (`test/kiro/model/token-refresh.test.ts`) cannot catch production code
+ * that bypasses the types, e.g. a hand-written body literal or a snake_case mapping in the
+ * response parser. Here `axios.create` is mocked and the real `refreshToken` runs: the request
+ * body must carry Smithy's camelCase keys, and a camelCase response must yield a valid
+ * `accessToken` and an updated `expiresAt`. Both directions fail silently when broken.
  */
 
 import type { AxiosInstance, AxiosResponse } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// NOTE: `vi.mock` must be declared BEFORE importing the module under test.
-// vitest hoists these to the top of the file at transform time, so imports
-// below will receive the mocked version. We mock `axios.create` directly so
-// the real `refreshToken` code path runs, but the HTTP call is intercepted
-// and captured in-memory.
+// `vi.mock` is hoisted above the imports, so the module under test gets the mocked
+// `axios.create`: the real `refreshToken` runs, the HTTP call is captured in memory.
 vi.mock('axios', () => ({
   default: {
     create: vi.fn(),
@@ -107,10 +80,6 @@ describe('refreshToken end-to-end wire format', () => {
     vi.mocked(axios.create).mockReset();
   });
 
-  // Captures the request body that would go to AWS SSO OIDC and asserts its
-  // key set matches Smithy expectations (clientId / clientSecret / refreshToken /
-  // grantType). This is the test that would have caught the original
-  // `invalid_client` outage — it fires the real production code path.
   it('test_refresh_sends_camel_case_request_body', async () => {
     const captured: CapturedCall[] = [];
     const fakeAxios = makeFakeAxios(
@@ -132,10 +101,8 @@ describe('refreshToken end-to-end wire format', () => {
     expect(captured).toHaveLength(1);
     const call = captured[0];
 
-    // URL target is the AWS OIDC endpoint for the credential's region.
     expect(call.url).toBe('https://oidc.us-east-1.amazonaws.com/token');
 
-    // Body shape must match Smithy camelCase — exactly four keys, no snake_case.
     expect(call.body).toEqual({
       clientId: 'test-client-id',
       clientSecret: 'test-client-secret',
@@ -144,20 +111,44 @@ describe('refreshToken end-to-end wire format', () => {
     });
     const bodyKeys = Object.keys(call.body as Record<string, unknown>).sort();
     expect(bodyKeys).toEqual(['clientId', 'clientSecret', 'grantType', 'refreshToken']);
-    // Explicit negative: snake_case keys must never appear.
+    // 键序同 kiro-cli 的 Rust 外壳(抓包;`WIRE_MEMBERS.createToken`)
+    expect(Object.keys(call.body as Record<string, unknown>)).toEqual([
+      'clientId',
+      'clientSecret',
+      'grantType',
+      'refreshToken',
+    ]);
     expect(bodyKeys).not.toContain('client_id');
     expect(bodyKeys).not.toContain('client_secret');
     expect(bodyKeys).not.toContain('refresh_token');
     expect(bodyKeys).not.toContain('grant_type');
   });
 
-  // Feeds a realistic camelCase AWS response back through refreshToken and
-  // asserts the returned KiroCredentials has a usable accessToken and an
-  // updated expiresAt. This is the test that would have caught the "response
-  // parser shipped snake_case mapping" bug — where the request was fixed but
-  // the response parser silently produced undefined fields, causing the
-  // downstream `isTokenExpired` check to throw "Refreshed token is still
-  // invalid or expired".
+  // kiro-cli 的 Rust 外壳刷新 token 时发的头(抓包,见 client-profile.ts OIDC_REFRESH_REQUEST)。
+  // axios 没给 UA 时会自己补 `axios/x.y`,一眼就能认出不是 kiro-cli。
+  it('sends the OIDC refresh with the kiro-cli Rust shell headers, not axios defaults', async () => {
+    const captured: CapturedCall[] = [];
+    vi.mocked(axios.create).mockReturnValue(
+      makeFakeAxios(
+        { status: 200, data: { accessToken: 'a', refreshToken: 'r', expiresIn: 7200 } },
+        captured,
+      ),
+    );
+    await refreshToken(kiroCred(), cfg());
+    const { headers } = captured[0];
+    expect(headers['user-agent']).toMatch(
+      /^aws-sdk-rust\/1\.6\.0 ua\/2\.1 api\/ssooidc\/[\d.]+ os\/(macos|linux|windows) lang\/rust\/[\d.]+ m\/E,N app\/AmazonQ-For-CLI$/,
+    );
+    expect(headers['x-amz-user-agent']).toBe(headers['user-agent']);
+    expect(headers.accept).toBe('*/*');
+    expect(headers['accept-encoding']).toBe('gzip');
+    expect(headers['amz-sdk-request']).toBe('attempt=1; max=3');
+    expect(headers['amz-sdk-invocation-id']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(headers.host).toBe('oidc.us-east-1.amazonaws.com');
+    expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('connection');
+    expect(Object.keys(headers).some((k) => k.startsWith('x-amzn-kiro'))).toBe(false);
+  });
+
   it('test_refresh_parses_camel_case_response', async () => {
     const before = Date.now();
     const captured: CapturedCall[] = [];
@@ -181,17 +172,14 @@ describe('refreshToken end-to-end wire format', () => {
     expect(refreshed.refreshToken).toBe('brand-new-refresh-token');
     expect(refreshed.profileArn).toBe('arn:aws:codewhisperer:us-east-1:123:profile/xyz');
 
-    // expiresAt must be set to roughly `now + 7200s` (allow ±5s for test jitter).
+    // ≈ now + 7200s, ±5s for test jitter
     expect(refreshed.expiresAt).toBeDefined();
     const expiresAtMs = new Date(refreshed.expiresAt!).getTime();
     const expectedMs = before + 7200 * 1000;
     expect(Math.abs(expiresAtMs - expectedMs)).toBeLessThan(5_000);
   });
 
-  // Negative-path test: if AWS returned a snake_case payload (which it never
-  // does — this simulates a future regression in the response parser), the
-  // refresh would return a credentials object with `accessToken = undefined`.
-  // This guards the response parser's type-strict behavior.
+  // Negative path: simulates a response parser that regressed to snake_case.
   it('test_refresh_snake_case_response_yields_undefined_fields', async () => {
     const captured: CapturedCall[] = [];
     const fakeAxios = makeFakeAxios(
@@ -210,25 +198,17 @@ describe('refreshToken end-to-end wire format', () => {
 
     const refreshed = await refreshToken(kiroCred(), cfg());
 
-    // Because the response parser reads camelCase, a snake_case payload
-    // leaves every field blank. The downstream `isTokenExpired` check in
-    // `SingleTokenManager.doRefresh` would then correctly throw
-    // "Refreshed token is still invalid or expired" rather than silently
-    // succeed with a broken credential.
+    // `SingleTokenManager.doRefresh` then throws "Refreshed token is still invalid or
+    // expired" instead of succeeding with a broken credential.
     expect(refreshed.accessToken).toBeUndefined();
-    // `expiresAt` stays at the original (undefined) value — NOT updated
-    // from the snake_case `expires_in`.
     expect(refreshed.expiresAt).toBeUndefined();
   });
 });
 
 /**
- * 合同测试：getUsageLimits 走 Smithy awsJson1_0 协议（POST / + x-amz-target）。
- *
- * kiro-cli 的 AmazonCodeWhispererService 操作都是 POST / + target header。
- * 必须把 `isEmailRequired: true` 放进 body——不带此字段时上游恒返回 `userInfo.email: null`
- * （上游的 PII 最小化默认）。kiro-cli whoami 靠同一个接口 + 同一个 flag 拿邮箱，
- * 我们的 /kiro/usage 端点要和它对齐，否则 `userInfo.email` 永远是 null 且没有任何错误提示。
+ * 合同测试：getUsageLimits 走 Smithy awsJson1_0（POST / + x-amz-target），同 kiro-cli 的
+ * AmazonCodeWhispererService 操作。body 必须带 `isEmailRequired: true`：不带时上游恒返回
+ * `userInfo.email: null`，kiro-cli whoami 也靠这个 flag 拿邮箱。
  */
 describe('getUsageLimits Smithy wire format', () => {
   beforeEach(() => {
@@ -260,20 +240,16 @@ describe('getUsageLimits Smithy wire format', () => {
     expect(parsed.host).toBe('codewhisperer.us-east-1.amazonaws.com');
     expect(parsed.pathname).toBe('/');
     expect(parsed.searchParams.get('isEmailRequired')).toBe('true');
-    // 无 profileArn 时 query string 里也不应出现
     expect(parsed.searchParams.has('profileArn')).toBe(false);
 
     // Body 和 query string 双写
     expect(parsed.searchParams.get('origin')).toBe('KIRO_CLI');
     expect(body).toEqual({ origin: 'KIRO_CLI', isEmailRequired: true });
 
-    // kiro-cli 仿真路径的 UA 必须以 aws-sdk-rust 开头，而且 `{os}` 占位符已被替换
     expect(headers['user-agent']).toMatch(/^aws-sdk-rust\//);
     expect(headers['user-agent']).toMatch(/\bos\/(macos|linux|windows)\b/);
     expect(headers['user-agent']).not.toContain('{os}');
-    // x-amz-target 是 Smithy 协议关键头
     expect(headers['x-amz-target']).toBe('AmazonCodeWhispererService.GetUsageLimits');
-    // content-type 是 Smithy awsJson1_0
     expect(headers['content-type']).toBe('application/x-amz-json-1.0');
   });
 

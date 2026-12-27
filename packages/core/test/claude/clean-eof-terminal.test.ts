@@ -1,11 +1,11 @@
 /**
  * 正文在帧边界干净 EOF → 不能当「说完了」。
  *
- * 真实上游的每个完整响应都以 `metadataEvent` 收尾(2026-09 帧审计 351/352,唯一缺它的
- * 那条正是 reasoning 中途 EOF)。EOF 落在帧边界时 `assertComplete()` 天然通过、没有半帧
- * 可判,而客户端把 `end_turn` 当任务完成——真实 Claude Code 对 12 步任务做了 4 步就
- * `exit 0`。故流式与非流式**同源**地把「有内容、无错误、无尾帧」收窄为 `max_tokens`
- * (Responses → `incomplete`,两种终态实测都会让客户端续接)。
+ * 真实上游的每个完整响应都以 `metadataEvent` 收尾(帧审计 351/352,唯一缺它的那条正是
+ * reasoning 中途 EOF)。EOF 落在帧边界时 `assertComplete()` 天然通过、没有半帧可判,而
+ * 客户端把 `end_turn` 当任务完成(Claude Code 对 12 步任务做了 4 步就 `exit 0`)。故流式与
+ * 非流式同源地把「有内容、无错误、无尾帧」收窄为 `max_tokens`(Responses → `incomplete`,
+ * 两种终态都会让客户端续接)。
  *
  * 边界(反向守卫):零内容仍归判空路径;显式错误帧走 in-band error 而非这里;网关自己
  * 掐断的上游降 info。三协议的 HTTP 结果在 `transport-integrity.test.ts` /

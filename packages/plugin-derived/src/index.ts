@@ -7,12 +7,11 @@ import {
 } from './derive.js';
 
 /**
- * Parse an env var as a number, treating unset / empty / whitespace-only as
- * "not set" (returns `undefined`). A non-numeric value yields `NaN` so the
- * caller's range gate (`initCreditDerive` / `initCacheReadRatio`) rejects it.
- * Guards the classic `Number("  ") === 0` coercion that would otherwise turn a
- * stray-space env (e.g. `docker -e KIRO2CLAUDE_...=" "`) into a silent 0 —
- * a free-tier multiplier or a ratio-0 (divisor 1) that over-bills.
+ * Parse an env var as a number; unset / empty / whitespace-only → `undefined`
+ * ("not set"). Non-numeric → `NaN`, rejected by the caller's range gate
+ * (`initCreditDerive` / `initCacheReadRatio`). Guards `Number("  ") === 0`, which
+ * would turn a stray-space env into a silent 0 — a free-tier multiplier or a
+ * ratio-0 (divisor 1) that over-bills.
  */
 function parseEnvNumber(raw: string | undefined): number | undefined {
   if (raw == null) return undefined;
@@ -41,11 +40,9 @@ class DerivedPlugin extends BasePlugin {
   readonly version = '1.2.0';
 
   async register(ctx: PluginContext): Promise<void> {
-    // Both knobs delegate their range gate to the derive.ts setters (which
-    // return whether the value was applied); index owns only env parsing +
-    // logging. parseEnvNumber treats unset/blank/whitespace as "not set", so a
-    // stray space can't coerce to 0. `multiplier` tracks the EFFECTIVE value so
-    // the registration log below never reports a rejected input.
+    // Range gates live in the derive.ts setters (they return whether the value
+    // was applied); index owns env parsing + logging. `multiplier` tracks the
+    // EFFECTIVE value so the registration log never reports a rejected input.
     const requestedMultiplier = parseEnvNumber(ctx.env.KIRO2CLAUDE_COST_MULTIPLIER) ?? 1;
     let multiplier = requestedMultiplier;
     if (!initCreditDerive(requestedMultiplier)) {
@@ -57,9 +54,8 @@ class DerivedPlugin extends BasePlugin {
       multiplier = 1;
     }
 
-    // Optional cache-read ratio override (display/policy knob). Unset/blank =
-    // keep the measured default (faithful inversion). initCacheReadRatio owns
-    // the [0, 1) gate (≥1 would zero/negate the inversion divisor).
+    // Optional cache-read ratio override (display/policy knob); unset keeps the
+    // measured default. initCacheReadRatio owns the [0, 1) gate.
     const ratio = parseEnvNumber(ctx.env.KIRO2CLAUDE_CACHE_READ_RATIO);
     if (ratio !== undefined) {
       if (initCacheReadRatio(ratio)) {
@@ -79,10 +75,9 @@ class DerivedPlugin extends BasePlugin {
 
     ctx.registerHook.onUsageFinish((event) => {
       const credits = event.getMeta<number>('kiro.creditsUsed');
-      // 用 == null 而非 !credits:credits===0 是合法值(早断不计费 / 全缓存命中),
-      // 应被推导成零成本形态(deriveKiroUsage 对 0 会把输入归为 cache_read),而非
-      // 被当"无数据"跳过、把标准字段留在 raw client-estimate 上导致下游过计。
-      // 与 metering 插件对同一 meta key 的 == null 判断保持一致。
+      // 用 == null 而非 !credits:credits===0 合法(早断不计费 / 全缓存命中),应推导成零成本形态
+      // (输入归为 cache_read),而不是当无数据跳过、把标准字段留在客户端估算上导致下游过计。
+      // 与 metering 插件的判断一致。
       if (credits == null) return;
       const inputTokens = event.getMeta<number>('kiro.inputTokens') ?? 0;
       const outputTokens = event.getMeta<number>('kiro.outputTokens') ?? 0;

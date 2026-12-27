@@ -1,12 +1,11 @@
 /**
  * OpenAI ChatCompletionRequest → Claude MessagesRequest。
  *
- * 产出 Claude 内部请求对象后,交给现有 `convertRequest`(claude/converter.ts)
- * 复用全部下游处理:历史构建、tool_use/tool_result 配对校验、native
- * reasoning.effort 注入、会话身份映射、身份覆写等。**不重复**这些逻辑。
+ * 产出 Claude 内部请求后交给 `convertRequest`(claude/converter.ts)复用全部下游处理
+ * (历史构建、tool_use/tool_result 配对、effort 注入、会话身份、身份覆写等),这里不重复。
  *
  * 映射要点:
- *   - system/developer 消息 → `system[]`(developer 是 GPT 对 system 的改名)。
+ *   - 开头的 system/developer 消息 → `system[]`(developer 是 GPT 对 system 的改名)。
  *   - user string/parts(image_url data: → image 块;远程 URL → 中性占位)。
  *   - assistant.tool_calls → tool_use 块(arguments 字符串 JSON.parse → input)。
  *   - tool 消息 → user 消息带 tool_result 块(tool_call_id → tool_use_id)。
@@ -29,9 +28,8 @@ import type {
 } from './types.js';
 
 /**
- * 远程 http(s) image_url 无法转发:上游只吃 base64 image,网关不代抓外链。
- * 留中性文本占位,让模型知道「这里有张读不了的图」而非静默丢弃后幻觉。
- * Chat 与 Responses 两端共用(单一真相源,responses/converter.ts 直接 import)。
+ * 远程 http(s) image_url 无法转发:上游只吃 base64,网关不代抓外链。留中性占位让模型知道
+ * 「这里有张读不了的图」,而非静默丢弃后幻觉。Chat 与 Responses 共用。
  */
 export const REMOTE_IMAGE_PLACEHOLDER =
   '[An image URL was provided here, but this service only accepts inline base64 image data, ' +
@@ -39,8 +37,8 @@ export const REMOTE_IMAGE_PLACEHOLDER =
 
 /**
  * OpenAI `reasoning_effort` / `reasoning.effort` → Messages 的 `thinking` + `output_config`。
- * Chat Completions 与 Responses 两个端点共用(单一真相源):`none` → `disabled`;`minimal` → low;
- * low…max 透传;缺省或未知取值 → 两者皆 undefined,由 converter 按模型默认处理(同 KAS)。
+ * Chat Completions 与 Responses 共用:`none` → `disabled`;`minimal` → low;low…max 透传;
+ * 缺省或未知 → 两者皆 undefined,由 converter 按模型默认(同 KAS)。
  */
 export function reasoningConfigFromEffort(
   effort: string | undefined,
@@ -58,9 +56,8 @@ export function reasoningConfigFromEffort(
 }
 
 /**
- * OpenAI 工具字段(两端 wire 形态不同:chat 嵌在 function 下、responses 扁平)
- * → Claude Tool。仅收敛 description/input_schema 的类型守卫这段两端一致的构造;
- * 各端只负责抽出各自 wire 位置的 name/description/parameters 传入。
+ * OpenAI 工具字段 → Claude Tool。chat 嵌在 function 下、responses 扁平,各端抽出
+ * name/description/parameters 后共用这段类型守卫。
  */
 export function buildClaudeTool(name: string, description: unknown, parameters: unknown): Tool {
   return {
@@ -74,13 +71,10 @@ export function buildClaudeTool(name: string, description: unknown, parameters: 
 }
 
 /**
- * 把连续的「仅含 tool_result 块」user 消息合并成一条(镜像 Anthropic wire:并行
- * 工具结果打包进单条 user 消息)。OpenAI Chat 的 `tool` 消息、Responses 的
- * `function_call_output` item 都是**每结果一条**独立消息。convertRequest 自己也把
- * 连续 user 消息当同一轮合并(history 走 mergeUserMessages,末尾连串整体成
- * currentMessage),所以这一步不是多轮语义的前提;它让交给 convertRequest
- * 的 MessagesRequest 与真实 Anthropic 客户端同形——一个 user 轮就是一条消息——
- * Messages 侧的观测(`current_turn_message_count`)与 fixture 都按这个形态写。两端共用。
+ * 把连续的「仅含 tool_result 块」user 消息合并成一条(镜像 Anthropic wire 的并行工具结果)。
+ * OpenAI Chat 的 `tool` 消息、Responses 的 `function_call_output` 都是每结果一条。convertRequest
+ * 本来也合并连续 user 消息,这一步不是语义前提,只让 MessagesRequest 与真实 Anthropic 客户端同形
+ * (一个 user 轮一条消息),Messages 侧的观测(`current_turn_message_count`)与 fixture 都按此形态写。
  */
 export function coalesceToolResultMessages(messages: ClaudeMessage[]): ClaudeMessage[] {
   const isToolResultOnly = (m: ClaudeMessage): boolean =>
@@ -102,9 +96,8 @@ export function coalesceToolResultMessages(messages: ClaudeMessage[]): ClaudeMes
 }
 
 /**
- * 解析 data: base64 URI → {media_type, data};非 data URI 返回 undefined。两端共用。
- * 容忍媒体类型与 `;base64` 之间的可选参数段(如 `data:image/png;charset=utf-8;base64,`)
- * ——media_type 仍只取基础类型(首个 `;` 前),参数对 base64 图片解码无意义,丢弃。
+ * 解析 data: base64 URI → {media_type, data};非 data URI 返回 undefined。容忍 `;base64` 前的
+ * 参数段(如 `data:image/png;charset=utf-8;base64,`),media_type 只取首个 `;` 前的基础类型。
  */
 export function parseDataUri(url: string): { media_type: string; data: string } | undefined {
   const m = /^data:([^;,]+)(?:;[^;,]+)*;base64,([\s\S]*)$/.exec(url);
@@ -214,9 +207,6 @@ function convertTools(tools: ChatCompletionRequest['tools']): Tool[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
-/**
- * 主转换:ChatCompletionRequest → MessagesRequest。
- */
 export function convertOpenAiRequest(req: ChatCompletionRequest): MessagesRequest {
   const systemParts: string[] = [];
   const messages: ClaudeMessage[] = [];
@@ -228,13 +218,9 @@ export function convertOpenAiRequest(req: ChatCompletionRequest): MessagesReques
       case 'developer': {
         const text = extractTextContent(msg.content);
         if (!text) break;
-        // Leading system/developer messages are the request-level system text.
-        // One that arrives after the conversation has started is an instruction
-        // inserted mid-thread ("from now on answer in French"): keep it where
-        // the client put it, as a `role:"system"` message that the Messages
-        // converter folds into the adjacent user turn (foldSystemMessages),
-        // instead of hoisting it to the top where it reads as an opening rule
-        // and its ordering relative to earlier turns is lost.
+        // Leading ones are request-level system text. A later one is a mid-thread
+        // instruction: keep it in place as a `role:"system"` message (folded into the
+        // adjacent user turn by foldSystemMessages) so its ordering is not lost.
         if (messages.length === 0) systemParts.push(text);
         else messages.push({ role: 'system', content: text });
         break;
@@ -255,13 +241,12 @@ export function convertOpenAiRequest(req: ChatCompletionRequest): MessagesReques
 
   const system = systemParts.length > 0 ? systemParts.map((text) => ({ text })) : undefined;
 
-  // tool_choice='none' → 模型无工具可调,直接丢 tools。其余(auto/required/具名)
-  // 仅 advisory:上游 Kiro 无 tool_choice 通道,无法强制,照常转发 tools。
+  // tool_choice='none' → 丢 tools。其余取值上游无通道、无法强制,照常转发 tools。
   const tools = req.tool_choice === 'none' ? undefined : convertTools(req.tools);
 
   const { thinking, output_config } = reasoningConfigFromEffort(req.reasoning_effort);
 
-  // 上游 wire 不含 max_tokens,仅用于 token 计数/占位;取 OpenAI 两个别名之一或默认。
+  // 上游 wire 不含 max_tokens,只用于 token 计数/占位。
   const max_tokens = req.max_completion_tokens ?? req.max_tokens ?? 32000;
 
   return {

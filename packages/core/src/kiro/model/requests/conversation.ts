@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Tool, ToolResult, ToolUseEntry } from './tool.js';
 
-/** 对话状态 */
 export interface ConversationState {
   agentContinuationId?: string;
   agentTaskType?: string;
@@ -13,12 +12,10 @@ export interface ConversationState {
   history: Message[];
 }
 
-/** 当前消息容器 */
 export interface CurrentMessage {
   userInputMessage: UserInputMessage;
 }
 
-/** 用户输入消息 */
 export interface UserInputMessage {
   userInputMessageContext: UserInputMessageContext;
   content: string;
@@ -28,15 +25,12 @@ export interface UserInputMessage {
 }
 
 /**
- * Kiro 原生 reasoning effort 等级(与 kiro-cli `--effort` 取值一致)。生效位置是请求顶层
- * `additionalModelRequestFields`(见 `requests/kiro.ts`);`UserInputMessage` 上没有 reasoning
- * 字段,上游不认。
+ * Kiro 原生 reasoning effort 等级(同 kiro-cli `--effort`)。只在请求顶层 `additionalModelRequestFields`
+ * 生效(见 `requests/kiro.ts`);`UserInputMessage` 上没有 reasoning 字段。
  */
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-// 工厂只铺结构占位：`content`、`modelId`、`images`、空 `userInputMessageContext`。
-// 语义字段 `origin` 由 converter 层从 client-profile 注入——converter 是 origin 的单一
-// 写入点，避免工厂硬编码的默认值和 client-profile 漂移。
+// 工厂只铺结构占位；`origin` 由 converter 从 client-profile 注入（唯一写入点），免得硬编码默认值与 profile 漂移。
 function defaultUserInputMessage(): UserInputMessage {
   return {
     userInputMessageContext: { toolResults: [], tools: [] },
@@ -63,7 +57,6 @@ export interface UserInputMessageContext {
   tools: Tool[];
 }
 
-/** Kiro 图片 */
 export interface KiroImage {
   format: string;
   source: KiroImageSource;
@@ -77,7 +70,6 @@ export function createKiroImage(format: string, base64Data: string): KiroImage {
   return { format, source: { bytes: base64Data } };
 }
 
-/** 历史消息（discriminated union） */
 export type Message =
   | { kind: 'user'; userInputMessage: UserMessage }
   | { kind: 'assistant'; assistantResponseMessage: AssistantMessage };
@@ -126,38 +118,31 @@ export function createAssistantMessage(content: string): AssistantMessage {
 
 /**
  * 从客户端的会话键确定性派生 `conversationId`(键从哪来见 `resolveConversationIdentity`;Codex 子线程
- * 另有自己的键,见 `responsesSession`)。
+ * 的键见 `responsesSession`)。
  *
- * ★ 为什么不能每请求 `uuidv4()`:上游的缓存折扣按 conversationId 给。2026-09 用 Codex
- * 实测同一任务:随机 id 每轮都按冷价计(约 0.08 credit/1K input),稳定 id 从第二轮起降到
- * 约 1/5,整段会话省约 70%。kiro-cli 整个会话都用同一个 id(V3 形如 `sess_<uuid>`)。
+ * 不能每请求 `uuidv4()`:上游缓存折扣按 conversationId 给。Codex 实测同一任务:随机 id 每轮按冷价
+ * (约 0.08 credit/1K input),稳定 id 从第二轮起降到约 1/5,整段会话省约 70%。kiro-cli 整个会话
+ * 用同一个 id(形如 `sess_<uuid>`)。
  *
- * 会话隔离靠键本身:不同会话的键不同 → id 不同;同一个键 = 客户端声明的同一段对话。
- * 上游不按 conversationId 存历史(每次都整段重发),撞键只影响缓存命中,不会串内容。
- * 证据与复跑入口见 PITFALLS「会话身份映射到 kiro-cli」。
+ * 会话隔离靠键本身:不同会话键不同 → id 不同。上游不按 conversationId 存历史(每次整段重发),
+ * 撞键只影响缓存命中,不会串内容。见 PITFALLS「会话身份映射到 kiro-cli」。
  */
 export function deriveConversationId(sessionKey: string): string {
-  return toKasSessionId(deriveSubConversationId(sessionKey));
+  return `sess_${deriveSubConversationId(sessionKey)}`;
 }
 
 /**
  * 子会话(subagent)的 conversationId:KAS 只给顶层会话加 `sess_` 前缀,`invoke_sub_agent` 的子会话
- * 是裸 UUID,`rootConversationId` 仍指向带前缀的父会话(2.23.1 抓包)。
+ * 是裸 UUID,`rootConversationId` 指向带前缀的父会话。
  */
 export function deriveSubConversationId(sessionKey: string): string {
   return deriveUuidV4Shape('conversationId', sessionKey);
 }
 
-/** KAS 的会话 id 形如 `sess_<uuid>`;已是这个形态的原样返回。 */
-export function toKasSessionId(uuid: string): string {
-  return uuid.startsWith('sess_') ? uuid : `sess_${uuid}`;
-}
-
 /**
- * kiro-cli 的 `agentContinuationId` 是「一个用户轮次一个」:同一轮里的工具往返不变,
- * 下一条用户输入(同进程或 `--resume`)换新(kiro-cli 2.23.1 抓包)。按「会话 + 轮次键」派生
- * (键的构成见 converter 的 `userTurnKey`),同一轮的每个请求都得到同一个值。subagent 会话按自己的
- * conversationId 派生,轮次各算各的。
+ * kiro-cli 的 `agentContinuationId` 一个用户轮次一个:同一轮的工具往返不变,下一条用户输入
+ * (同进程或 `--resume`)换新。按「会话 + 轮次键」派生(键见 converter 的 `userTurnKey`);
+ * subagent 按自己的 conversationId 派生,轮次各算各的。
  */
 export function deriveAgentContinuationId(conversationId: string, userTurnKey: string): string {
   return deriveUuidV4Shape('agentContinuationId', `${conversationId}#${userTurnKey}`);
@@ -175,10 +160,8 @@ function deriveUuidV4Shape(purpose: string, seed: string): string {
 }
 
 /**
- * 挂载 toolUses。`converter.ts` 有两处构造 assistant 历史消息(单条与合并多条),共用这一个
- * 设置点。KAS 不给 assistant 消息发 `messageId`。
- *
- * 空数组是 no-op:Kiro 对 `toolUses: []` 与不发该字段都收,保持不发。
+ * `converter.ts` 两处构造 assistant 历史消息(单条与合并多条)共用的设置点。KAS 不给 assistant
+ * 消息发 `messageId`。空数组不发(Kiro 两种都收)。
  */
 export function attachToolUses(msg: AssistantMessage, toolUses: ToolUseEntry[]): void {
   if (toolUses.length === 0) return;

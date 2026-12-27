@@ -13,17 +13,14 @@
  *
  * ## Single-instance only
  *
- * The accumulated counter lives in process memory. Multiple replicas
- * or a process restart will lose state and re-sync from the upstream
- * `getUsageLimits()` snapshot at next startup. Do **not** deploy with
+ * The counter lives in process memory: a restart re-syncs from the upstream
+ * `getUsageLimits()` snapshot, and replicas don't share state. Do **not** run
  * multiple pods if you rely on accurate cumulative tracking.
  *
  * ## Concurrency safety
  *
- * `recordUsage()` is fully synchronous (no `await`). In Node.js's
- * single-threaded event loop, a synchronous function runs to completion
- * without interleaving — so the read-add-write cycle on `_accumulated`
- * is atomic with respect to concurrent requests.
+ * `recordUsage()` is synchronous (no `await`), so the read-add-write on
+ * `_accumulated` is atomic under concurrent requests.
  */
 
 import { Decimal } from 'decimal.js';
@@ -61,10 +58,8 @@ export class MeteringCounter {
   }
 
   /**
-   * Record a usage event and return the running meter readout.
-   *
-   * Fully synchronous — safe under concurrent requests. `_accumulated` uses
-   * Decimal arithmetic so summing many fractional credits stays exact.
+   * Record a usage event and return the running meter readout. Decimal
+   * arithmetic keeps sums of fractional credits exact.
    */
   recordUsage(usage: number): MeteringResult {
     this._accumulated = this._accumulated.plus(new Decimal(usage));
@@ -112,8 +107,7 @@ export function recordMeteringUsage(usage: number): MeteringResult | undefined {
 }
 
 /**
- * Reset the singleton. **Test-only** — allows test isolation without
- * leaking state between test cases.
+ * Reset the singleton. **Test-only**.
  */
 export function resetMeteringCounter(): void {
   counter = undefined;

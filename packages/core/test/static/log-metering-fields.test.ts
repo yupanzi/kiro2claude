@@ -3,35 +3,18 @@
  * is constructed in exactly one place — `buildMeteringLogFields` in
  * `claude/stream.ts` — and every terminal log point spreads it.
  *
- * ## Motivation
+ * `metering_lost` answers "上游已扣费但网关没记账"; `kiro_metering` carries the raw
+ * Metering frame that makes the sample auditable. Each is useless without the
+ * other, and both must read the same `eventCounts` snapshot.
  *
- * `metering_lost` answers "上游已扣费但网关没记账" and `kiro_metering` carries the
- * raw upstream Metering frame that makes such a sample auditable. They are only
- * useful together, and only if they read the *same* `eventCounts` snapshot:
+ * Hand-written copies drift silently: the two non-streaming mid-stream-error
+ * branches once kept `metering_lost` without `kiro_metering`, so 漏账 statistics
+ * covered a subset and no test went red. The check is textual because a runtime
+ * assertion would pin today's call sites, not the "one constructor" property.
  *
- *   - `metering_lost` alone flags that credit was lost but not which request lost
- *     how much — the sample cannot be reconciled against the upstream ledger.
- *   - `kiro_metering` alone cannot be grepped for the lost ones.
- *
- * The failure this guard exists to prevent already happened once. The six
- * terminal log points (claude/openai × streaming/non-streaming, plus the two
- * non-streaming mid-stream-error branches) each hand-wrote the fields, and the
- * "stay in sync" contract lived in prose — comments saying "与流式 handler 同名".
- * When `kiro_metering` was added to the non-streaming paths, the two mid-stream
- * error branches were missed: they kept `metering_lost` with no raw frame beside
- * it, and the comments claiming "四条终态路径都带" were simply wrong. Nothing
- * failed; the漏账 statistics just silently covered a subset.
- *
- * That is the shape of the bug this pins: a **silent** undercount, not a red
- * test. A seventh terminal log point that hand-writes `metering_lost:` would
- * reintroduce it with no other signal, which is why the check is textual rather
- * than behavioural — asserting it at runtime would pin today's call sites rather
- * than the "one constructor" property.
- *
- * Matches 日志红线「一个指标只有一个 owner」and mirrors
- * `log-capacity-reason.test.ts`. The plugin-side twin of the same predicate
- * (`kiro.meteringMissing`) is pinned by `usage-meta-contract.test.ts`; one
- * predicate with two outlets needs both nailed down.
+ * Matches 日志红线「一个指标只有一个 owner」, mirrors `log-capacity-reason.test.ts`;
+ * the plugin-side twin (`kiro.meteringMissing`) is pinned by
+ * `usage-meta-contract.test.ts`.
  */
 
 import fs from 'node:fs';
@@ -43,11 +26,7 @@ import { SRC_ROOT, stripComments, walkTsFiles } from '../helpers/static-scan.js'
 /** The single file allowed to construct the pair, relative to `src/`. */
 const OWNER = 'claude/stream.ts';
 
-/**
- * Expected sites per field in the owner: one each, inside
- * `buildMeteringLogFields`. Raise this only alongside a deliberate decision —
- * a second construction site is exactly the drift described in the header.
- */
+/** One site per field, inside `buildMeteringLogFields`; a second one is the header's drift. */
 const OWNER_SITES_PER_FIELD = 1;
 
 /** Count a field name used as an object key (not merely mentioned in prose). */
@@ -82,8 +61,7 @@ describe('static guard: metering log fields have one constructor', () => {
   });
 
   it('every terminal log point spreads the constructor', () => {
-    // The pair is useless unless the call sites actually exist — a guard that
-    // only forbids hand-writing would also pass if the fields vanished entirely.
+    // Forbidding hand-writing alone would also pass if the fields vanished.
     const spreadSites = files.flatMap((f) => {
       const hits = (
         stripComments(fs.readFileSync(f, 'utf-8')).match(/\.\.\.buildMeteringLogFields\(/g) ?? []

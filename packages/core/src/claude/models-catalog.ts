@@ -1,8 +1,5 @@
 /**
- * Static model catalog for `GET /claude/v1/models`.
- *
- * The catalog is a literal data table — when Claude ships a new model,
- * add an entry here and re-run `pnpm test`.
+ * Static model catalog for `GET /claude/v1/models`. New model: add an entry here.
  */
 
 import type { Model, ModelsResponse } from './types.js';
@@ -84,9 +81,8 @@ export const MODELS: Model[] = [
     type: 'chat',
     max_tokens: 64000,
   },
-  // GPT-5.6 系列（OpenAI）。走与 Claude 完全相同的上游
-  // conversationState wire，故经 `/claude/v1` 也可用（mapModel 处理）；同时是
-  // `/openai/v1` 的一等公民。created = 2026-07-13 发布日。
+  // GPT-5.6（OpenAI）：与 Claude 同一上游 wire，`/claude/v1` 与 `/openai/v1` 都可用。
+  // created = 2026-07-13 发布日。
   {
     id: 'gpt-5.6-sol',
     object: 'model',
@@ -114,8 +110,7 @@ export const MODELS: Model[] = [
     type: 'chat',
     max_tokens: 64000,
   },
-  // Amazon Ergo 1.0(预览,仅文本)。上游不给发布日期,created 取首次在 ListAvailableModels 里见到的
-  // 日期(2026-12-17)。
+  // Amazon Ergo:上游不给发布日期,created 取首次在 ListAvailableModels 里见到的日期(2026-12-17)。
   {
     id: 'amazon-ergo',
     object: 'model',

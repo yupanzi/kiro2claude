@@ -1,12 +1,7 @@
 /**
- * 凭据加载器：从 kiro-cli 的本地 SQLite 数据库读取 device code flow 凭据
- *
- * kiro2claude 的唯一凭据入口：通过 `KIRO2CLAUDE_SQLITE_DB_PATH` 指向 kiro-cli 登录
- * 后产生的 SQLite 数据库。登录方式是 device code flow（Builder ID 或
- * IAM Identity Center），由 `kiro-cli login --use-device-flow` 或本项目
- * 的 bootstrap-login 模块触发。
- *
- * 详见 <https://kiro.dev/docs/cli/authentication/>。
+ * 唯一凭据入口:`KIRO2CLAUDE_SQLITE_DB_PATH` 指向 kiro-cli 登录后的 SQLite 数据库。登录走 device code
+ * flow(Builder ID 或 IAM Identity Center),由 `kiro-cli login --use-device-flow` 或 bootstrap-login 触发。
+ * 见 <https://kiro.dev/docs/cli/authentication/>。
  */
 
 import { logger } from '../shared/logger.js';
@@ -19,13 +14,7 @@ export interface LoadedCredentials {
   source: SqliteCredentialSource;
 }
 
-/**
- * 从环境变量加载 kiro-cli SQLite 凭据。
- *
- * - 必须设置 `KIRO2CLAUDE_SQLITE_DB_PATH`
- * - 路径里的 `~/` 会被展开为 `$HOME`
- * - SQLite 库里找不到有效 token 时抛错
- */
+/** 路径里的 `~/` 展开为 `$HOME`;未设置或库里没有有效 token 时抛错。 */
 export function loadCredentialsFromEnv(): LoadedCredentials {
   const sqlitePathRaw = process.env.KIRO2CLAUDE_SQLITE_DB_PATH?.trim();
   if (!sqlitePathRaw) {

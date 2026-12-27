@@ -1,16 +1,9 @@
 /**
  * Tool-name mapping and shortening.
  *
- * The smallest self-contained unit (zero cross-module dependencies beyond
- * node:crypto) and serves as the anchor for the `converter/` subdirectory.
- *
- * ## Why tool names need shortening
- *
- * Kiro's upstream tool-name field rejects anything longer than 63 characters.
- * Agent tools often produce longer names (e.g. third-party MCP tools use
- * dotted-namespace conventions). We shorten over-long names with a SHA-256
- * suffix and keep a `Map<short, original>` so the stream handler can map
- * the short name back when emitting `tool_use` content blocks.
+ * Kiro rejects tool names longer than 63 characters, and agent tools (e.g.
+ * namespaced MCP tools) often exceed it. Over-long names get a SHA-256 suffix,
+ * and a `Map<short, original>` lets the response side map them back.
  */
 
 import crypto from 'node:crypto';
@@ -36,10 +29,7 @@ export function shortenToolName(name: string): string {
 
 /**
  * If a tool name exceeds the max length, shorten it and record the mapping
- * (short → original). Otherwise return the original name unchanged.
- *
- * The mapping is consumed by the stream and non-stream handlers to
- * reverse-translate tool_use events back to the client-facing name.
+ * (short → original) for the response handlers. Otherwise return it unchanged.
  */
 export function mapToolName(name: string, toolNameMap: Map<string, string>): string {
   if (name.length <= TOOL_NAME_MAX_LEN) {

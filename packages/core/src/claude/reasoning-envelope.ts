@@ -1,19 +1,16 @@
 /**
- * 推理往返信封:Kiro `reasoningContent` ⇄ 客户端可原样带回的不透明字符串(Responses 的
- * `reasoning.encrypted_content`、Messages 的 `redacted_thinking.data`)。
+ * 推理往返信封:Kiro `reasoningContent` ⇄ 客户端可原样带回的不透明字符串。通道是 Responses 的
+ * reasoning item `encrypted_content`(声明 `include:["reasoning.encrypted_content"]` 时)与 Messages 的
+ * `redacted_thinking.data`(GPT 的推理只走这里,见 stream.ts `opaqueReasoning`)。
  *
  * kiro-cli 每轮都把上一轮推理原样放回 history 的 `assistantResponseMessage.reasoningContent`
- * (GPT 与 Claude 都是 `{reasoningText:{text,signature}}`;联合类型的另一支 `{redactedContent}` 也认,
- * 见 `ReasoningContent`)。
- * 客户端协议里能原样带回不透明数据的通道:Responses 的 reasoning item `encrypted_content`
- * (声明 `include:["reasoning.encrypted_content"]` 时)与 Messages 的 `redacted_thinking.data`
- * (GPT 的推理只走这里,见 stream.ts `opaqueReasoning`)。网关把 Kiro 形态装进信封下发,
- * 回程拆开还原。
+ * (`{reasoningText:{text,signature}}`,另一支 `{redactedContent}` 也认,见 `ReasoningContent`)。
+ * 网关把它装进信封下发,回程拆开还原。
  *
- * ★ 会话隔离:网关不保存任何推理状态,信封只存在于客户端自己的历史里,跨会话无从串起。
- * ★ 模型绑定:信封记下签发它的上游 modelId,会话中途换模型时旧推理不回传——签名 / 密文
- *   按模型签发,发给别的模型只会换来 400 或一次剥离重试。
- * ★ 认不出的一律丢弃:真 OpenAI 的密文、被改坏的信封都不当推理上送。
+ * - 会话隔离:网关不保存推理状态,信封只存在于客户端自己的历史里。
+ * - 模型绑定:信封记下签发它的上游 modelId,中途换模型时旧推理不回传——签名 / 密文按模型签发,
+ *   发给别的模型只会换来 400 或一次剥离重试。
+ * - 认不出的一律丢弃:真 OpenAI 的密文、被改坏的信封都不当推理上送。
  */
 
 import type { ReasoningContent } from '../kiro/model/requests/conversation.js';

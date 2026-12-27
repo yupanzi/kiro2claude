@@ -218,8 +218,19 @@ describe('WebSearch transport and failure semantics', () => {
       params: { arguments: { query: string } };
     };
     expect(sent.params.arguments.query).toBe('latest query');
-    // KAS:`web_search_<toolUseId>`,没有时间戳 / 随机后缀
-    expect(sent.id).toMatch(/^web_search_toolu_bdrk_01[A-Za-z0-9]{22}$/);
+    // KAS:id 就是模型那次调用的 toolUseId(不带 `web_search_` 前缀),Claude 的形状
+    expect(sent.id).toMatch(/^toolu_bdrk_01[A-Za-z0-9]{22}$/);
+  });
+
+  it.each([
+    'gpt-5.6-luna',
+    'amazon-ergo',
+  ])('uses the call id shape the upstream gives %s', async (model) => {
+    const { callMcp } = await run({ ...request, model });
+    const sent = callMcp.mock.calls[0]![0] as { id: string };
+    expect(sent.id).toMatch(
+      /^call_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
   });
 
   it.each([

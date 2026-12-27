@@ -1,4 +1,4 @@
-/** GAR body → CreateResponse body。期望值逐字段对照 kiro-cli 3.11.1 的真实请求。 */
+/** GAR body → CreateResponse body。期望值逐字段对照 kiro-cli 的真实请求。 */
 
 import { describe, expect, it } from 'vitest';
 import { convertRequest, toKiroRequest } from '../../../src/claude/converter.js';

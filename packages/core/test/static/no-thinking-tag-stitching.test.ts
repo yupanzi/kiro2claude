@@ -1,22 +1,17 @@
 /**
  * Static guard: the converter never stitches history thinking into `<thinking>` text.
  *
- * ## Motivation
- *
- * The wire has a native slot for a client's previous-turn thinking —
+ * The wire has a native slot for previous-turn thinking —
  * `assistantResponseMessage.reasoningContent = {reasoningText:{text,signature}} |
  * {redactedContent}` — and upstream validates the signature (missing / corrupted →
- * 400 THINKING_SIGNATURE_INVALID). Tag-stitched `<thinking>…</thinking>` text is just
+ * 400 THINKING_SIGNATURE_INVALID). Stitched `<thinking>…</thinking>` text is just
  * prose to the model and diverges from the real client's shape, so it must not exist
- * even as a "fallback" for unsigned blocks: those are dropped (see
- * `convertAssistantMessage`).
+ * even as a fallback for unsigned blocks: those are dropped (`convertAssistantMessage`).
  *
- * ## What this guard sees
- *
- * Textual and cheap: any `<thinking>` open/close tag in converter *code* (comments
- * stripped). The converter also emits no thinking-control prefix (thinking goes
- * out only as `additionalModelRequestFields`), so both tag families are pinned absent. Behavioral pins live in
- * `converter-reasoning-content.test.ts` and `conversation-content-integrity.test.ts`.
+ * Textual: any `<thinking>` tag in converter code (comments stripped). The converter
+ * also emits no thinking-control prefix (thinking goes out only as
+ * `additionalModelRequestFields`), so both tag families are pinned absent. Behavioral
+ * pins: `converter-reasoning-content.test.ts`, `conversation-content-integrity.test.ts`.
  */
 
 import fs from 'node:fs';

@@ -153,12 +153,11 @@ describe('mid-stream error surfacing: non-stream (app.inject)', () => {
   /**
    * 零帧拒绝 = 上游没开工 → 走有界重试。
    *
-   * 原契约是「上游发来显式 Error/Exception 帧一律不重试」,理由是重试白烧 credit。
-   * 但那个理由只在上游**已经开工**时成立:生产上另有一类 1ms 内零帧拒绝
-   * (`event_counts` 只有 `Exception:1`),没有任何 credit 可烧,重发几乎必然恢复。
-   * 判据是 `sawBillableWork`,与错误码的 retryable 分类**无关** —— 那个集合被实测
-   * 证明不完整(真实世界最常见的是泛化 `code:"error"`,不在集合里)。代价是一个真·
-   * 确定性的零帧拒绝会多打两次上游,但每次都在毫秒级被拒、零成本,下游结果不变。
+   * 显式 Error/Exception 帧不重试的理由(白烧 credit)只在上游已开工时成立:另有一类 1ms 内
+   * 零帧拒绝(`event_counts` 只有 `Exception:1`),没有 credit 可烧,重发几乎必然恢复。
+   * 判据是 `sawBillableWork`,与错误码的 retryable 分类无关(那个集合不完整,最常见的泛化
+   * `code:"error"` 不在里面)。真确定性的零帧拒绝多打两次上游,毫秒级被拒、零成本,
+   * 下游结果不变。
    */
   it('fatal exception, zero frames → 502 api_error, neutral, retried (no credit to burn)', async () => {
     const provider = queueProvider({
@@ -168,7 +167,7 @@ describe('mid-stream error surfacing: non-stream (app.inject)', () => {
     });
     app = await buildApp(provider, 2);
     const res = await inject(app, NON_STREAM_BODY);
-    // 下游 wire 结果与旧契约完全一致 —— 变的只是尝试次数。
+    // 下游 wire 结果不变,变的只是尝试次数。
     expect(res.statusCode).toBe(502);
     const err = res.json() as { error: { type: string; message: string } };
     expect(err.error.type).toBe('api_error');
@@ -190,7 +189,7 @@ describe('mid-stream error surfacing: non-stream (app.inject)', () => {
   });
 
   it('★ zero-frame reject recovers transparently when a retry succeeds', async () => {
-    // 这才是这条改动的收益:客户端根本看不到那次失败。
+    // 客户端看不到那次失败。
     const provider = queueProvider({
       buffer: [
         () => makeBufferResponse([buildExceptionFrame(FATAL_CODE, 'kiro transient reject')]),
@@ -246,7 +245,7 @@ describe('mid-stream error surfacing: non-stream (app.inject)', () => {
     app = await buildApp(provider, 2, bus);
     const res = await inject(app, NON_STREAM_BODY);
     expect(res.statusCode).toBe(502);
-    // Regression guard: the old 200 path billed this; the error path must too.
+    // Credit captured before the error is still billed.
     expect(state.runs).toBe(1);
     expect(state.credits).toBeCloseTo(0.42);
   });

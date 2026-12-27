@@ -1,11 +1,6 @@
 /**
- * Kiro passthrough HTTP routes. Mounted at `/kiro` by the caller.
- *
- *   - `GET /usage` — upstream `getUsageLimits` passthrough (raw Kiro response)
- *
- * Authentication reuses the main `KIRO2CLAUDE_API_KEY` via the shared
- * `createApiKeyAuthHook` — no separate admin key because these endpoints are
- * read-only and expose the same scope as the Claude routes.
+ * Kiro passthrough routes (`/kiro`): `GET /usage` = upstream `getUsageLimits`.
+ * Reuses `KIRO2CLAUDE_API_KEY`; read-only, same scope as the Claude routes.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -34,9 +29,8 @@ export async function registerKiroRoutes(
     try {
       const usage = await deps.tokenManager.getUsageLimits();
       log.info('GET /kiro/usage succeeded');
-      // 中性化:剔除 userInfo —— 它含后端身份(IAM Identity Center 目录 userId
-      // `d-<directoryId>.<userSubId>` 与请求 isEmailRequired=true 带回的真实 email)。
-      // 浅拷贝后删除该键,其余额度/订阅等使用字段照常透传(含 as 断言下保留的上游字段)。
+      // 中性化:剔除 userInfo(含后端身份 userId 与 isEmailRequired=true 带回的真实 email),
+      // 其余字段照常透传。
       const safe: Record<string, unknown> = { ...usage };
       // biome-ignore lint/performance/noDelete: explicit strip of a security-sensitive field (cold path); delete guarantees removal vs relying on the serializer to omit undefined
       delete safe.userInfo;
@@ -45,22 +39,14 @@ export async function registerKiroRoutes(
       const internalMsg = e instanceof Error ? e.message : String(e);
       log.error({ msg: '/kiro/usage failed', error: internalMsg });
 
-      // Status + message translation aligned with `mapProviderError`:
-      // the downstream client sees only neutral "service" messaging, and
-      // 401/403 are masked as 502 to prevent the client from misdiagnosing
-      // its own API key as wrong.
+      // Neutral "service" messaging; 401/403 → 502 so clients don't blame their own API key.
       const { status, message } = translateUsageError(e);
       reply.status(status).send(createErrorResponse('api_error', message));
     }
   });
 }
 
-/**
- * Translate a `/kiro/usage` failure into a neutral downstream-facing
- * (status, message) pair. The internal `err.message` (which may carry
- * "Kiro" / "AWS" / token-manager vocabulary) stays in the logs and is
- * never forwarded.
- */
+/** `/kiro/usage` failure → neutral (status, message); internal `err.message` stays in logs. */
 function translateUsageError(e: unknown): { status: number; message: string } {
   if (!(e instanceof KiroHttpError)) {
     return { status: 500, message: 'Service encountered an internal error.' };

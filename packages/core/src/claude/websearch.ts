@@ -10,6 +10,7 @@ import type { KiroProvider } from '../kiro/provider.js';
 import { createErrorResponse } from '../shared/errors.js';
 import { getLogger } from '../shared/logger.js';
 import { getRequestContext } from '../shared/request-context.js';
+import { MODEL_TRAITS, mapModel } from './converter.js';
 import { mapProviderError } from './error-mapper.js';
 import { createSseEvent, type SseEvent, safeEnd, safeWrite, sseEventToString } from './stream.js';
 import type { ContentBlock, MessagesRequest } from './types.js';
@@ -50,7 +51,7 @@ interface McpResponse {
 // WebSearch result types
 // ============================================================================
 
-interface WebSearchResults {
+export interface WebSearchResults {
   results: WebSearchResult[];
   totalResults?: number;
   query?: string;
@@ -76,23 +77,11 @@ interface WebSearchResult {
 /**
  * Format a web search result's published date as `"Month D, YYYY"` in UTC.
  *
- * ## Why this is the only sanctioned `toLocaleDateString` call in the codebase
- *
- * JavaScript's `toLocaleDateString` defaults to the **host's local timezone**,
- * so the same millisecond timestamp renders differently on servers in
- * different regions — a midnight-UTC date shows up as the previous day in
- * any negative-UTC timezone. This would be a silent, cross-region wire-format
- * divergence and a bug magnet: the same web search result would be stamped
- * with different dates depending on which server handled the request.
- *
- * This helper centralizes the UTC rendering so that:
- *
- * 1. All `pageAge` strings are region-independent — byte-for-byte identical
- *    regardless of host timezone.
- * 2. The rest of the codebase can be mechanically forbidden from calling any
- *    local-time `Date` API (see the static test in
- *    `test/static/no-local-date-apis.test.ts`). This file is the **only**
- *    file allowed to call `toLocaleDateString`.
+ * The only sanctioned `toLocaleDateString` call in the codebase: it defaults to
+ * the host's local timezone, so the same timestamp would render as different
+ * dates on servers in different regions. Centralizing the UTC rendering keeps
+ * `pageAge` region-independent and lets every other file be forbidden from
+ * local-time `Date` APIs (`test/static/no-local-date-apis.test.ts`).
  *
  * Returns `null` if the input is not a valid timestamp.
  */
@@ -163,20 +152,19 @@ function randomAlphanumeric(length: number): string {
 // ============================================================================
 
 /**
- * Create MCP request.
- *
- * id 与 KAS 同形:`web_search_<模型给的 toolUseId>`(3.11.1 抓包)。
- * hosted 工具没有模型给的 id,按上游给 Claude 的形状 `toolu_bdrk_01<22 位>` 生成一个。
- *
- * @returns [tool_use_id, McpRequest]
+ * JSON-RPC id 与 KAS 同形:就是模型那次工具调用的 toolUseId。网关代为执行的搜索没有模型给的 id,
+ * 按上游给该模型的形状生成一个:Claude 是 `toolu_bdrk_01<22 位>`,GPT 与 amazon-ergo 是 `call_<uuid>`。
  */
-function createMcpRequest(query: string): [string, McpRequest] {
-  const requestId = `web_search_toolu_bdrk_01${randomAlphanumeric(22)}`;
+function mcpCallId(model: string): string {
+  const traits = MODEL_TRAITS.get(mapModel(model) ?? '');
+  return traits && !traits.callIdToolIds
+    ? `toolu_bdrk_01${randomAlphanumeric(22)}`
+    : `call_${uuidv4()}`;
+}
 
-  const toolUseId = `srvtoolu_${uuidv4().replace(/-/g, '').slice(0, 32)}`;
-
-  const request: McpRequest = {
-    id: requestId,
+function createMcpRequest(query: string, model: string): McpRequest {
+  return {
+    id: mcpCallId(model),
     jsonrpc: '2.0',
     method: 'tools/call',
     params: {
@@ -184,8 +172,6 @@ function createMcpRequest(query: string): [string, McpRequest] {
       arguments: { query },
     },
   };
-
-  return [toolUseId, request];
 }
 
 // ============================================================================
@@ -246,10 +232,10 @@ interface WebsearchMessage {
 function buildWebsearchMessage(
   model: string,
   query: string,
-  toolUseId: string,
   results: WebSearchResults,
   inputTokens: number,
 ): WebsearchMessage {
+  const toolUseId = `srvtoolu_${uuidv4().replace(/-/g, '').slice(0, 32)}`;
   const summary = generateSearchSummary(query, results);
   const decision = `I'll search for "${query}".`;
   return {
@@ -340,8 +326,8 @@ function generateSearchSummary(query: string, results: WebSearchResults | undefi
   if (results && results.results.length > 0) {
     results.results.forEach((result, i) => {
       summary += `${i + 1}. **${result.title}**\n`;
-      // snippet 全文照录:这段摘要是搜索结果进入模型上下文的唯一通道——下一轮历史里的
-      // `web_search_tool_result` 块没有 Kiro 对应物,converter 不上送它(见 convertAssistantMessage)。
+      // snippet 全文照录:这段摘要是搜索结果进入模型上下文的唯一通道(`web_search_tool_result`
+      // 块不上送,见 convertAssistantMessage)。
       if (result.snippet) summary += `   ${result.snippet}\n`;
       summary += `   Source: ${result.url}\n\n`;
     });
@@ -358,6 +344,20 @@ function generateSearchSummary(query: string, results: WebSearchResults | undefi
 // ============================================================================
 // MCP API call
 // ============================================================================
+
+/**
+ * 经上游 MCP 搜一次。失败(MCP 错误、`isError`、结果解析不出)一律抛出,由调用方按各自协议映射;
+ * 只有显式 `results: []` 才是零结果的成功搜索。`model` 只决定 JSON-RPC id 的形状。
+ */
+export async function searchWeb(
+  provider: KiroProvider,
+  query: string,
+  model: string,
+): Promise<WebSearchResults> {
+  const results = parseSearchResults(await callMcpApi(provider, createMcpRequest(query, model)));
+  if (!results) throw new Error('Invalid web search response');
+  return results;
+}
 
 async function callMcpApi(provider: KiroProvider, request: McpRequest): Promise<McpResponse> {
   const response = await provider.callMcp(request);
@@ -403,23 +403,11 @@ export async function handleWebsearchRequest(
   const log = getLogger();
   log.info({ msg: 'processing WebSearch request', query });
 
-  // 2. Create MCP request
-  const [toolUseId, mcpRequest] = createMcpRequest(query);
-  log.debug({
-    msg: 'WebSearch MCP request created',
-    request_id: mcpRequest.id,
-    tool_use_id: toolUseId,
-  });
-
-  // 3. Call Kiro MCP API
-  let searchResults: WebSearchResults | undefined;
+  // 2. Call Kiro MCP API
+  let searchResults: WebSearchResults;
   const mcpStart = Date.now();
   try {
-    const mcpResponse = await callMcpApi(provider, mcpRequest);
-    searchResults = parseSearchResults(mcpResponse);
-    // 解析不出结构化结果 = 搜索失败,不是「零结果的成功搜索」(只有显式 `results: []`
-    // 才是后者)。抛出去和 MCP 调用本身失败走同一条错误出口。
-    if (!searchResults) throw new Error('Invalid web search response');
+    searchResults = await searchWeb(provider, query, payload.model);
     log.debug({
       msg: 'WebSearch results parsed',
       total_results: searchResults.totalResults,
@@ -440,14 +428,8 @@ export async function handleWebsearchRequest(
     return;
   }
 
-  // 4. Render the same result through the requested transport.
-  const message = buildWebsearchMessage(
-    payload.model,
-    query,
-    toolUseId,
-    searchResults,
-    inputTokens,
-  );
+  // 3. Render the same result through the requested transport.
+  const message = buildWebsearchMessage(payload.model, query, searchResults, inputTokens);
 
   if (!payload.stream) {
     reply.send(message);

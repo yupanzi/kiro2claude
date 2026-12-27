@@ -1,8 +1,7 @@
 /**
  * Shared scaffolding for `test/static/` guards that scan the source tree
- * textually. Extracted so a fix to comment-stripping or the file walk lands in
- * one place instead of the per-guard copies. Other static guards still inline
- * their own copies — migrate them here opportunistically.
+ * textually, so a fix to comment-stripping or the file walk lands once. Some
+ * guards still inline their own copies.
  */
 
 import fs from 'node:fs';

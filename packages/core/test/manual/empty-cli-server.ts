@@ -33,9 +33,7 @@ const scenarios = [
   'slow-empty-always',
   'truncated-only-always',
 ];
-const reportDir = resolve(
-  process.env.K2C_PROBE_REPORT_DIR ?? '../../test-results/empty-response-2026-09-07',
-);
+const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? '../../test-results/empty-response');
 await mkdir(reportDir, { recursive: true });
 const stats: Record<string, { attempts: unknown[]; requests: unknown[] }> = {};
 const app = Fastify({ logger: false });

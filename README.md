@@ -8,7 +8,7 @@
 
 > **免责声明**:非官方项目,与 AWS、Amazon、Anthropic、OpenAI、Kiro 均无关联、未获授权;上述名称为各自所有者的商标,此处仅用于说明 API 协议兼容。仅供学习研究、非商业用途;接入第三方代理**可能违反上游服务条款并导致账号封停**。软件按 [MIT](./LICENSE)「原样(AS IS)」提供、不含任何担保,**风险与法律责任自负**。
 
-> v1 已归档(最后版本 tag `v1.15.2`),不再维护。
+> v1 已归档在 `v1` 分支,不再维护。
 
 ## 支持的模型
 
@@ -25,8 +25,9 @@
 - 「常开」= 上游不接受关闭 thinking:客户端发 `disabled` 时改用 `low` effort,响应照常带 thinking
 - 模型名按家族 + 版本号识别(GPT 只认 5.6 + 变体),容忍大小写、日期快照、`[1m]` 等写法差异;表外的版本与不带版本号的写法(如 `claude-opus`、`gpt-5.5-sol`)一律返回 400,不降级成别的模型
 - 计价差异:Opus 5.5 / Sonnet 5.5 冷请求有溢价,Haiku 5.5 与 GPT 的长 prompt 整单加价,系数见 [`plugin-derived`](./packages/plugin-derived/)
-- `amazon-ergo`(Amazon Ergo 1.0 预览)只收文本,图片会换成一句占位说明
+- `amazon-ergo` 只收文本,图片换成一句占位说明
 - GPT 窗口未放开的账号设 `KIRO2CLAUDE_GPT_CONTEXT_WINDOW=272000`;Fable 系列 Kiro 尚未提供
+- Claude Code 用 GPT 时在 settings 的 `env` 里设 `CLAUDE_CODE_MAX_CONTEXT_TOKENS=272000`:它不认识 GPT 模型名,按 1M 算、快满才压缩,而 GPT 超过 272K 的请求整单双倍计价「GPT context window 随上游漂移」
 
 ## 快速开始
 
@@ -44,7 +45,22 @@ pnpm dev
 
 默认监听 `127.0.0.1:8080`。Claude 客户端 base URL 用 `http://127.0.0.1:8080/claude`,OpenAI 客户端用 `http://127.0.0.1:8080/openai/v1`。全部环境变量见 [`.env.example`](./.env.example)。
 
-Claude Code 的 auto 权限模式每次检查工具调用都要发一个分类器请求,默认模型是上表的 `claude-sonnet-5`,不用配置,每次约 0.2 credit。想更省可在 Claude Code settings 的 `env` 里设 `CLAUDE_CODE_AUTO_MODE_MODEL=claude-haiku-5-5`(约 0.06 credit);填 Sonnet / Opus 5.5 无效。显式设了的模型一出错,Claude Code 不退回主模型,而是不执行该动作。细节见 [`docs/PITFALLS.md`](./docs/PITFALLS.md)「Claude Code auto 模式的分类器」。
+Claude Code 的 auto 权限模式每次检查工具调用都发一个分类器请求,默认模型 `claude-sonnet-5`,无需配置。想更省在 settings 的 `env` 里设 `CLAUDE_CODE_AUTO_MODE_MODEL=claude-haiku-5-5`;填 Sonnet / Opus 5.5 无效。显式设的模型出错时,Claude Code 不退回主模型,而是不执行该动作。见 [`docs/PITFALLS.md`](./docs/PITFALLS.md)「Claude Code auto 模式的分类器」。
+
+Codex 要联网搜索,在 `~/.codex/config.toml` 里打开 standalone web search;不开时 Codex 没有搜索工具,只能用 shell 抓网页:
+
+```toml
+suppress_unstable_features_warning = true   # 可选:该 feature 在 Codex 里标为开发中,不加每次启动都警告
+
+[features]
+standalone_web_search = true
+
+[model_providers.kiro2claude]
+# name / base_url / env_key / wire_api 照常
+supports_standalone_web_search = true
+```
+
+模型看到的是 `web.run` 工具,网关只执行其中的 `search_query`,打开网页等命令会提示模型改用 shell。见 [`docs/PITFALLS.md`](./docs/PITFALLS.md)「Codex 侧的 web search」。
 
 ```bash
 curl -s http://127.0.0.1:8080/claude/v1/messages \
@@ -80,10 +96,11 @@ docker logs -f kiro2claude   # 首次启动打出 device flow URL,浏览器完�
 | `POST /claude/v1/messages/count_tokens` | Token 计数 |
 | `POST /openai/v1/chat/completions` | OpenAI Chat Completions |
 | `POST /openai/v1/responses` | OpenAI Responses(Codex CLI) |
+| `POST /openai/v1/alpha/search` | Codex 的 standalone web search |
 | `/api/{claude,openai}/v1/*` | 同上,`usage` 不含插件扩展字段 |
 | `GET /kiro/usage` | Kiro 额度查询 |
 
-HTTP 压缩只在客户端协商时生效,覆盖 Claude / OpenAI 端点:请求体可带一层 `Content-Encoding: gzip / br / deflate / zstd`,按声明解码(解不开 → 400;其它 coding 或多层 → 415 + `Accept-Encoding`);非流式响应按 `Accept-Encoding` 压缩;SSE 流式响应不压缩。
+HTTP 压缩只在客户端协商时生效,覆盖 Claude / OpenAI 端点:请求体可带一层 `Content-Encoding: gzip / br / deflate / zstd`(解不开 → 400;其它 coding 或多层 → 415 + `Accept-Encoding`);非流式响应按 `Accept-Encoding` 压缩;SSE 不压缩。
 
 ## 插件
 
@@ -107,7 +124,7 @@ HTTP 压缩只在客户端协商时生效,覆盖 Claude / OpenAI 端点:请求�
 - 超长工具 description 截尾,超过 63 字符的工具名改写后再还原「tool description cap」
 - 上游中途报错时,之前已下发的正文留在客户端
 - Claude Code 的 Write 会把字面 `\uXXXX` 转义还原成字符(客户端侧,复现 `claude-unicode-input-probe.mjs`)
-- Claude Code auto 模式的服务端审查(`safeguards` → `safeguard_results`)Kiro 不支持,会话改用客户端分类器;Claude Code 声明经网关会话的分类器请求将在 2027-02-16 前停用,届时影响未知「Claude Code auto 模式的分类器」
+- Claude Code auto 模式的服务端审查(`safeguards` → `safeguard_results`)Kiro 不支持,会话改用客户端分类器;Claude Code 已声明将停用经网关会话的分类器请求,影响未知「Claude Code auto 模式的分类器」
 
 ## 文档
 

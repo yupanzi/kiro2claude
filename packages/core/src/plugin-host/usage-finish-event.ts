@@ -6,21 +6,16 @@ import type {
   UsageFinishSource,
 } from '@kiro2claude/plugin-api';
 
-/**
- * Concrete UsageFinishEvent. Mutable from inside the host's hook bus —
- * plugins only see the readonly UsageFinishEvent surface.
- */
+/** Concrete UsageFinishEvent; plugins only see the readonly surface. */
 export class UsageFinishEventImpl implements UsageFinishEvent {
   readonly model: string;
   readonly source: UsageFinishSource;
   readonly inputTokensSource: InputTokensSource;
 
-  // Hot path: getMeta is a point lookup; storing as a plain object skips the
-  // Map allocation + Object.entries tuple array we'd pay every request.
+  // Plain object: getMeta is a hot point lookup, skips a per-request Map allocation.
   readonly #meta: Record<string, unknown>;
   readonly #extensions = new Map<string, unknown>();
-  // Value map is the hot read; origin map is only consulted on the duplicate
-  // warn path so we don't rebuild a Map<field, number> view per getOverrides() call.
+  // Origins are only read on the duplicate-warn path; values are the hot read.
   readonly #overrides = new Map<StandardUsageField, number>();
   readonly #overrideOrigins = new Map<StandardUsageField, { plugin: string; reason: string }>();
   readonly #logger: PluginLogger;

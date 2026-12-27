@@ -15,10 +15,8 @@
  * - ProviderError during `callApiStream` is mapped via `mapProviderError`
  *   (falls through to a JSON error response, not an SSE error event)
  *
- * Deliberately narrow scope: we don't construct real AWS Event Stream
- * frame bytes here — that coverage lives in the parser unit tests. The
- * point of this suite is to pin the Fastify-level wiring so refactors
- * cannot silently break the SSE contract.
+ * Frame-byte decoding is covered by the parser unit tests; this suite pins the
+ * Fastify-level wiring so refactors cannot silently break the SSE contract.
  */
 
 import type { AxiosResponse } from 'axios';
@@ -185,11 +183,10 @@ describe('handlers stream: SSE happy path', () => {
   });
 
   it('returns a real 503 overloaded_error when upstream stream is empty (silent failure)', async () => {
-    // Upstream returns 200 OK but no content frames. Because headers commit
-    // lazily (only on the first content frame), an empty stream NEVER commits —
-    // so we can answer with a real 503 status, exactly like the non-stream path,
-    // instead of an in-band error event that only retry-aware clients act on.
-    // The Claude SDK's built-in HTTP retry then takes over.
+    // 200 OK but no content frames. Headers commit on the first content frame, so an
+    // empty stream never commits and gets a real 503 like the non-stream path, which
+    // the Claude SDK's HTTP retry acts on (an in-band error event only reaches
+    // retry-aware clients).
     app = await buildApp(makeStubProvider()); // default stub = empty stream
     const response = await app.inject({
       method: 'POST',
@@ -392,7 +389,7 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     // 与上一个 drain 测试对照:开关开启时断连主动 abort 上游。真实 axios 因 signal abort
     // 销毁 socket → 读流抛错;stub 如实模拟(abort 后抛错而非续吐尾帧)。断言 abort 的
     // 真实后果:hook 仍恰好一次(用 abort 前的部分数据),但尾帧 metering 未被捕获
-    // (credits=undefined,对照 drain 测试的 0.0048)——#20「省 credit、记账偏低」的证据。
+    // (credits=undefined,对照 drain 测试的 0.0048):「省 credit、记账偏低」。
     const [assistantFrame, ...tailFrames] = framesWithMetering({
       unit: 'credit',
       unitPlural: 'credits',
@@ -436,7 +433,7 @@ describe('handlers stream: client disconnect drains upstream for billing', () =>
     await gate.reached;
     expect(capturedSignal?.aborted).toBe(false); // 断连前 signal 未 abort
     disconnect(); // client gone + 开关开 → upstreamAbort.abort() 同步触发
-    expect(capturedSignal?.aborted).toBe(true); // ★ 断连触发上游 abort
+    expect(capturedSignal?.aborted).toBe(true);
     gate.release();
     await done;
 
@@ -793,10 +790,9 @@ describe('handlers stream: error mapping', () => {
   });
 
   it('maps overloaded 500 at callApiStream to 503 overloaded_error (not the generic 502)', async () => {
-    // Paired with the `transient` 500 → 502 case above: same upstream status,
-    // different classification, and streaming is the path a real capacity event
-    // actually arrives on. Kept here so the stream handler can't be refactored
-    // into losing the relabelling while the non-stream test stays green.
+    // Paired with the `transient` 500 → 502 case above: same status, different
+    // classification. Real capacity events arrive on the stream path, so the stream
+    // handler must keep the relabelling even if the non-stream test stays green.
     const provider = makeStubProvider({
       callApiStream: async () => {
         throw new ProviderError(

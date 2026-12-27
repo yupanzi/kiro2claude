@@ -1,6 +1,6 @@
 # OpenAI Codex 兼容性测试 harness
 
-开发 / 测试用的 Docker harness(不是 runtime plugin,不随镜像发布):在容器里跑真实 Codex CLI,经网关 `/openai/v1/responses` 打真实 GPT 模型。与 [`tools/claude-code/`](../claude-code/) 对称。
+开发 / 测试用的 Docker harness(不是 runtime 插件,不随镜像发布):在容器里跑真实 Codex CLI,经网关 `/openai/v1/responses` 打真实 GPT 模型。与 [`tools/claude-code/`](../claude-code/) 对称。
 
 ## 前置条件
 
@@ -33,11 +33,11 @@
 | `--shell` | bash 进容器调试 | - |
 | `-- <args>` | 原样透传给 `codex` | - |
 
-容器内沙箱为 `danger-full-access` + `approval_policy=never`(容器本身即隔离)。
+容器内沙箱为 `danger-full-access` + `approval_policy=never`(容器本身即隔离)。`entrypoint.sh` 打开了 standalone web search,模型可用 `web.run` 搜索(网关 `/alpha/search`,见 PITFALLS「Codex 侧的 web search」)。
 
 ## 请求形态
 
-最近一次端到端验证:Codex 0.178.0。网关按字段在不在判别形态,不按 Codex 版本分支:
+网关按字段在不在判别形态,不按 Codex 版本分支:
 
 | 形态 | 触发 |
 |---|---|
@@ -59,7 +59,7 @@
 
 ### 复跑(零上游)
 
-路由受理对照:`codex-subagent-probe-server.ts` 起四个挂载点,脚本化上游都回同一个 `spawn_agent` 调用。`no-expand` 就是网关原样实现;`expand` 先把请求里的 `collaboration` 压平(网关因此拿不到 namespace)、`ns-only` 在出口补写 `namespace`、`ns-restore` 两者都做。客户端 router 只按响应里的 `namespace` 字段受理,所以只有 `expand` 应被拒(`unsupported call`)。
+路由受理对照:`codex-subagent-probe-server.ts` 起四个挂载点,脚本化上游都回同一个 `spawn_agent` 调用。`no-expand` 即网关原样实现;`expand` 先把请求里的 `collaboration` 压平(网关因此拿不到 namespace),`ns-only` 在出口补写 `namespace`,`ns-restore` 两者都做。客户端 router 只按响应里的 `namespace` 字段受理,所以只有 `expand` 应被拒(`unsupported call`)。
 
 ```sh
 K2C_SUBAGENT_PORT=18961 K2C_SUBAGENT_TOOL=spawn_agent \
@@ -84,7 +84,7 @@ EOF
 codex exec --json --skip-git-repo-check "Spawn a subagent to say hello." < /dev/null'
 ```
 
-`ns-restore` 换成 `no-expand` / `expand` / `ns-only` 即其余三组;`K2C_SUBAGENT_TOOL=exec` 是必跑的对照组(真的执行 `echo CONTROL_OK`),证明拒绝来自 router 而不是网关编码。探针只验证 router 是否受理调用,不模拟模型决策。
+`ns-restore` 换成 `no-expand` / `expand` / `ns-only` 即其余三组;`K2C_SUBAGENT_TOOL=exec` 是必跑的对照组(真的执行 `echo CONTROL_OK`),证明拒绝来自 router 而不是网关编码。探针只验证 router 是否受理,不模拟模型决策。
 
 生命周期矩阵:`codex-subagent-lifecycle-server.ts`(`K2C_LIFECYCLE_PORT=18962`,客户端配置同上),场景清单与 nonce 配对判据见该文件头注释。
 

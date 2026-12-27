@@ -1,25 +1,17 @@
 /**
- * Static guard: 守卫 kiro-cli 版本号"唯一真相源"架构不被悄悄回退。
+ * Static guard: kiro-cli 版本号"唯一真相源"不被悄悄回退。
  *
- * ## 设计前提
+ * `fixtures/kiro-cli-profile.json` 的 `kiroCliVersion` 是版本号唯一真相源，其它地方
+ * 只从它派生或显式标为"不是版本号副本"：
  *
- * `fixtures/kiro-cli-profile.json` 的 `kiroCliVersion` 字段是版本号的
- * **唯一真相源**。其它地方都从它派生或显式 mark 为"不是版本号副本"：
+ *   - `Dockerfile` 顶部 `ARG KIRO2CLAUDE_CLI_VERSION` 没有默认值，由
+ *     `pnpm docker:build` wrapper（读 fixture）或显式 `--build-arg` 提供；
+ *     直接 `docker build .` 会 fail-fast。
+ *   - `src/kiro/client-profile.ts` 的 `FALLBACK_PROFILE.kiroCliVersion` 固定为
+ *     `'unknown'`：它是 fixture 缺失时的兜底，显示具体版本号反而误导。
  *
- *   - `Dockerfile` 顶部 `ARG KIRO2CLAUDE_CLI_VERSION` 故意**没有默认值**——
- *     build 时必须由 `pnpm docker:build` wrapper（读 fixture）或显式
- *     `--build-arg` 提供。直接 `docker build .` 会 fail-fast。
- *   - `src/kiro/client-profile.ts` 的 `FALLBACK_PROFILE.kiroCliVersion`
- *     固定为 `'unknown'`——它是 fixture 缺失时的兜底快照，触发时显示具体
- *     版本号反而误导。
- *
- * 这条测试守卫这两个"激进清理"决策不被无意中回退：有人提交把 ARG 写回
- * `=2.5.0`，或把 FALLBACK 写回 `'2.5.0'`，都会被 pre-commit 拦下。
- *
- * ## 同时校验 fixture 自身合法性
- *
- * fixture 必须存在合法的 semver 风格 `kiroCliVersion` 字段——否则
- * `pnpm docker:build` 会拿到空字符串。
+ * 把 ARG 写回默认值、或把 FALLBACK 写回具体版本号，都会被拦下。fixture 自身也须有
+ * 合法的 semver 形 `kiroCliVersion`，否则 `pnpm docker:build` 拿到空字符串。
  */
 
 import fs from 'node:fs';

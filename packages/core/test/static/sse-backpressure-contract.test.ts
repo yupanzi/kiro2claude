@@ -1,28 +1,22 @@
 /**
  * Static guard: the SSE write path must not conflate flow control with liveness.
  *
- * ## Motivation
+ * `stream.write()` returns `false` for backpressure (buffer above highWaterMark,
+ * wait for `'drain'`) on a healthy socket. If `safeWrite` returns that value,
+ * callers read "buffer full" as "client disconnected": forwarding stops, the
+ * terminal path drops `message_stop`, the upstream still drains (full billing)
+ * and the log blames the client. Only large responses fill the buffer, so the
+ * misread hits the most expensive ones.
  *
- * `stream.write()` returns `false` for **backpressure** (internal buffer above
- * highWaterMark → wait for `'drain'`), on a perfectly healthy socket. Returning
- * that value from `safeWrite` makes every caller read "buffer full" as "client
- * disconnected": the read loop stops forwarding to a live client, the terminal
- * path drops `message_stop`, the upstream is still drained to EOF (full billing),
- * and the log blames the client. Only large byte volumes fill that buffer, so the
- * misread bites exactly the longest and most expensive responses.
+ * `test/claude/backpressure.test.ts` covers the behaviour; this textual guard
+ * pins what it can't cheaply:
  *
- * `test/claude/backpressure.test.ts` covers the behaviour. This guard is textual
- * and covers the two things behavioural tests can't cheaply pin:
- *
- *   1. `safeWrite` never returns `raw.write(...)` directly — the bad shape is a
- *      one-token edit (`raw.write(chunk)` → `return raw.write(chunk)`) that reads
- *      perfectly innocent in review.
- *   2. Both stream transports actually call `awaitDrain`. `openai/stream-transport.ts`
- *      is a deliberate copy of the claude one (kept separate so the empty-stream
- *      retry logic can't drift — see the empty-stream red line), which means a fix
- *      applied to one side silently misses the other (e.g. a drain-grace
- *      error-level exemption on the claude side with no matching branch in the
- *      OpenAI `catch`).
+ *   1. `safeWrite` never returns `raw.write(...)` — a one-token edit that reads
+ *      innocent in review.
+ *   2. Both stream transports call `awaitDrain`. `openai/stream-transport.ts` is
+ *      a deliberate copy of the claude one (so empty-stream retry can't drift),
+ *      so a fix to one side silently misses the other (e.g. a drain-grace
+ *      error-level exemption with no matching branch in the OpenAI `catch`).
  */
 
 import fs from 'node:fs';
@@ -50,13 +44,13 @@ describe('static guard: SSE backpressure contract', () => {
     expect(code).toMatch(/export function safeWrite/);
     // The exact bad shape, in any spacing variant.
     expect(code).not.toMatch(/return\s+raw\.write\s*\(/);
-    // And liveness must still be judged on the socket's own state.
+    // Liveness is judged on the socket's own state.
     expect(code).toMatch(/destroyed/);
     expect(code).toMatch(/writableEnded/);
   });
 
   it('safeWrite is documented as returning writability, not write() success', () => {
-    // 契约漂移防护:注释与实现必须说同一件事(历史上注释是对的、实现不是)。
+    // 注释与实现必须说同一件事。
     const doc = fs.readFileSync(STREAM_TS, 'utf-8');
     expect(doc).toMatch(/still writable/);
   });
@@ -70,7 +64,7 @@ describe('static guard: SSE backpressure contract', () => {
   });
 
   it('both stream transports attribute aborts to a source', () => {
-    // 'client_close' vs 'write_failed' 的归因完全不同,别退回单一布尔。
+    // 'client_close' 与 'write_failed' 归因不同,别退回单一布尔。
     for (const file of TRANSPORTS) {
       const code = stripComments(fs.readFileSync(file, 'utf-8'));
       expect(code, `${path.basename(file)} must record client_close`).toMatch(/'client_close'/);

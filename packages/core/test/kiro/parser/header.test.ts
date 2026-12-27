@@ -10,12 +10,10 @@ import {
 
 describe('header parser', () => {
   it('test_header_value_type_conversion', () => {
-    // Valid values: parseHeaders triggers conversion internally via a byte, but we test the enum range
     expect(HeaderValueType.BoolTrue).toBe(0);
     expect(HeaderValueType.String).toBe(7);
 
-    // Invalid header type should throw when parseHeaders encounters it
-    // Construct: name_len(1) + name("x") + type(10 = invalid)
+    // name_len(1) + name("x") + type(10 = invalid)
     const data = Buffer.from([1, 0x78, 10]);
     expect(() => parseHeaders(data, data.length)).toThrow(ParseException);
   });

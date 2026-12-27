@@ -1,8 +1,8 @@
 # 编写 kiro2claude 插件
 
-插件在不改动 core 的前提下,为 kiro2claude 网关扩展额外路由与 wire 字段变更。契约由 [`@kiro2claude/plugin-api`](../packages/plugin-api/) 提供。
+插件不改 core 即可为网关扩展路由、改写 wire 字段。契约由 [`@kiro2claude/plugin-api`](../packages/plugin-api/) 提供。
 
-> 本项目不发布到 npm。获取契约的方式:clone 本仓库后在其 pnpm workspace 内开发(依赖写 `"@kiro2claude/plugin-api": "workspace:*"`),或参照 `packages/plugin-api/` 的契约类型自行实现。
+> 本项目不发布到 npm:clone 本仓库在 pnpm workspace 内开发(依赖写 `"@kiro2claude/plugin-api": "workspace:*"`),或参照 `packages/plugin-api/` 的契约类型自行实现。
 
 ## 快速上手
 
@@ -50,9 +50,9 @@ export default new MyPlugin();
 
 ## 发现机制
 
-core 启动时只扫描 core 所在的那一个 `node_modules`(开发态 `packages/core/node_modules`,镜像 `/app/node_modules`)的第一层与 `@scope/` 下一层,不递归;`package.json` 带 `kiro2claude-plugin` keyword 的包按包名 `import`。内置插件(`metering` / `derived`)是 `@kiro2claude/core` 的依赖,走同一条路径被发现,与第三方插件无区别。`KIRO2CLAUDE_PLUGIN_ROOT` 可以换扫描根,但 `import` 仍从 core 自身的位置解析,插件包必须装在 core 解析得到的 `node_modules` 里。
+core 启动时只扫描 core 所在的 `node_modules`(开发态 `packages/core/node_modules`,镜像 `/app/node_modules`)的第一层与 `@scope/` 下一层,不递归;`package.json` 带 `kiro2claude-plugin` keyword 的包按包名 `import`。内置插件(`metering` / `derived`)是 `@kiro2claude/core` 的依赖,与第三方插件走同一条路径。`KIRO2CLAUDE_PLUGIN_ROOT` 可换扫描根,但 `import` 仍从 core 自身位置解析,插件包必须装在 core 解析得到的 `node_modules` 里。
 
-失败隔离到单个插件:import 失败、没有合法默认导出、`apiVersion` 不符、`register()` 抛错,都是打 warn、跳过该插件、其余照常,core 自身的路由始终可用。三个例外:
+失败隔离到单个插件:import 失败、没有合法默认导出、`apiVersion` 不符、`register()` 抛错,都打 warn、跳过该插件,其余照常,core 自身的路由始终可用。三个例外:
 
 - `dependsOn` 成环:整次发现失败,打 error,**所有**插件(含内置)都不加载
 - `dependsOn` 指向没被发现的插件:只打 warn,依赖方照常加载
@@ -89,7 +89,7 @@ interface PluginContext {
 
 ### Capability(能力)
 
-Capability 是 host 在不暴露内部类型的前提下提供的命名服务。按字符串名查询,消费方自行校验形状。
+Capability 是 host 不暴露内部类型而提供的命名服务,按字符串名查询,消费方自行校验形状。
 
 | Capability 名 | 形状 | 提供方 |
 |---|---|---|
@@ -103,7 +103,7 @@ interface HookRegistrar {
 }
 ```
 
-`onUsageFinish` 在每次上游响应结束时至多触发一次,在 core 写出 wire usage 之前,插件可读取 meta 键并改写 usage。上游中途报错时,只要已经收到计量帧(流式另含已向客户端提交的情况)也会触发,好让计量插件记账,此时的改写不会上 wire。多个插件按注册顺序(`dependsOn` 拓扑序)依次执行;handler 抛错由 host 捕获,打 warn 后跳过,不影响响应。
+`onUsageFinish` 在每次上游响应结束、core 写出 wire usage 之前至多触发一次,插件可读取 meta 键并改写 usage。上游中途报错时,只要已收到计量帧(流式另含已向客户端提交的情况)也会触发,供计量插件记账,此时的改写不上 wire。多个插件按注册顺序(`dependsOn` 拓扑序)依次执行;handler 抛错由 host 捕获、打 warn 后跳过,不影响响应。
 
 ### Meta 键
 
@@ -120,15 +120,15 @@ core 把这些约定键写入每个 `UsageFinishEvent`。插件用 `event.getMet
 
 `?` 表示**值**可能是 `undefined`,不表示键会缺席。
 
-这张表就是契约本身:core 侧有静态守卫(`packages/core/test/static/usage-meta-contract.test.ts`)把它与实际写入的键钉在一起,表里没有的键 core 不会产出。
+这张表即契约:静态守卫 `packages/core/test/static/usage-meta-contract.test.ts` 把它与实际写入的键钉在一起,表里没有的键 core 不会产出。
 
-**`kiro.meteringMissing` 怎么用**:`creditsUsed` 为空有两种成因——真·空响应(本就没有 credit,静默跳过是对的)与「上游算了账、网关没收到账单」,这个键把两者分开。它度量的是「有产出但没拿到计量帧」,不等于「有 credit 没记账」的全集,口径偏差见 core 侧 `isMeteringLost` 的头注释。
+**`kiro.meteringMissing`**:`creditsUsed` 为空有两种成因,真的空响应(本就没有 credit,静默跳过即可)与「上游算了账、网关没收到账单」,这个键把两者分开。它度量「有产出但没拿到计量帧」,不等于「有 credit 没记账」的全集,口径偏差见 core 侧 `isMeteringLost` 的头注释。
 
-**`event.listMetaKeys()`** 返回本次事件上所有已填充的键。**有键 ≠ 有值**:core 每次都会写入全部约定键,读不到数据时表现为**值**是 `undefined`,而不是键消失。判断可用性一律用 `getMeta(k) === undefined`,不要用 `listMetaKeys().includes(k)`——后者恒为真。`listMetaKeys()` 的用途是调试,以及探测新版 host 新增的键。
+**`event.listMetaKeys()`** 返回本次事件已填充的键。**有键 ≠ 有值**:core 每次都写入全部约定键,没有数据时**值**为 `undefined`。判断可用性用 `getMeta(k) === undefined`,别用 `listMetaKeys().includes(k)`(恒为真)。`listMetaKeys()` 用于调试和探测 host 新增的键。
 
 ### Wire 改写
 
-两个语义不同的 API,按意图选用:
+两个语义不同的 API:
 
 ```ts
 // 给 usage payload 加一个带命名空间的扩展字段。
@@ -158,7 +158,7 @@ OpenAI 端点并入 `addExtension` 的扩展;`overrideStandardField` 只取 `cac
 
 ## 契约的版本管理
 
-`@kiro2claude/plugin-api` 自成一条 semver 线(破坏性改动 = major,策略见 `packages/plugin-api/src/types.ts` 头注释),与网关 / 镜像版本无关:网关升 major(如 2.x)不改契约,插件照旧声明 `apiVersion: '1.x'`,无需改动。host 注册前用 `assertApiVersion` 校验,只接受字面量 `'1.x'`,其它取值跳过该插件。只有 plugin-api 自己出 major 时,插件才需要适配并改 `apiVersion`。
+`@kiro2claude/plugin-api` 自成一条 semver 线(破坏性改动 = major,策略见 `packages/plugin-api/src/types.ts` 头注释),与网关 / 镜像版本无关:网关升 major 不改契约,插件照旧声明 `apiVersion: '1.x'`。host 注册前用 `assertApiVersion` 校验,只接受字面量 `'1.x'`,其它取值跳过该插件。只有 plugin-api 自己出 major 时,插件才需要适配并改 `apiVersion`。
 
 ## 示例
 
@@ -167,4 +167,4 @@ OpenAI 端点并入 `addExtension` 的扩展;`overrideStandardField` 只取 `cac
 
 ## 许可证
 
-`@kiro2claude/plugin-api` 本身是 MIT,所以你的插件(即便闭源)可自由依赖它。
+`@kiro2claude/plugin-api` 是 MIT,插件(即便闭源)可自由依赖它。

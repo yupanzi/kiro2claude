@@ -63,8 +63,8 @@ describe('known event wire fields', () => {
   });
 
   it('metadataEvent is a known completion marker, never an Unknown event', () => {
-    // 351/352 audited real responses end with it; `stopReason` is kept for
-    // diagnostics only (it reads END_TURN even when tools were called).
+    // Completed real responses end with it; `stopReason` is diagnostics only
+    // (it reads END_TURN even when tools were called).
     expect(parse('metadataEvent', { stopReason: 'END_TURN' })).toEqual({
       kind: 'Metadata',
       stopReason: 'END_TURN',

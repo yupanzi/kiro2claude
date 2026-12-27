@@ -8,7 +8,6 @@ import {
   createUserMessage,
   deriveConversationId,
   type Message,
-  toKasSessionId,
 } from '../../../../src/kiro/model/requests/conversation.js';
 import type { KiroRequest } from '../../../../src/kiro/model/requests/kiro.js';
 import { emptyConversationState, wireJson } from '../../../helpers/wire.js';
@@ -25,13 +24,9 @@ describe('ConversationState', () => {
     expect('envState' in msg.userInputMessageContext).toBe(false);
   });
 
-  // The Kiro wire format for conversation history is an **untagged union**:
-  // each message is serialized directly as its variant payload, with no
-  // discriminator field. Our internal `Message` type is a discriminated
-  // union keyed by `kind`, so `toWireKiroRequest` must strip the `kind`
-  // field before emitting JSON. Going through the real serializer here
-  // (instead of hand-building the wire shape) is critical — otherwise
-  // the test can silently pass while production code still leaks the tag.
+  // History is an untagged union on the wire; `Message` is tagged by `kind`, which
+  // `toWireKiroRequest` strips. Go through the real serializer, or the test can pass
+  // while production still leaks the tag.
   it('test_history_serialize', () => {
     const history: Message[] = [
       { kind: 'user', userInputMessage: createUserMessage('Hello', 'claude-opus-5.5') },
@@ -48,15 +43,10 @@ describe('ConversationState', () => {
 
     expect(json).toContain('userInputMessage');
     expect(json).toContain('assistantResponseMessage');
-    // The untagged wire format must never emit the `kind` discriminator.
     expect(json).not.toContain('"kind"');
   });
 
-  // Asserts the `ConversationState` wire format: `conversationId`,
-  // `agentTaskType`, and `currentMessage` are all present with the
-  // expected JSON shape. Additionally, an empty `history: []` MUST be
-  // omitted from the wire output — the Kiro upstream rejects requests
-  // that carry an empty history array alongside a `currentMessage`.
+  // An empty `history: []` must be omitted: upstream rejects it alongside a `currentMessage`.
   it('test_conversation_state_serialize', () => {
     const state: ConversationState = emptyConversationState('conv-123');
     state.agentTaskType = 'vibe';
@@ -72,15 +62,11 @@ describe('ConversationState', () => {
     expect(json).toContain('"conversationId":"conv-123"');
     expect(json).toContain('"agentTaskType":"vibe"');
     expect(json).toContain('"content":"Hello"');
-    // Empty history must be stripped from the wire output entirely.
     expect(json).not.toContain('"history"');
   });
 });
 
-/**
- * `attachToolUses` 是 assistant 消息 toolUses 的唯一设置点:KAS 不给 assistant 消息发 V2 的
- * `messageId`,空数组不设字段。守卫在下面两条。
- */
+/** `attachToolUses` 是 assistant 消息 toolUses 的唯一设置点。 */
 describe('attachToolUses', () => {
   const TOOL_USE = { toolUseId: 'tooluse_1', name: 'Read', input: { file_path: '/a' } };
 
@@ -110,10 +96,5 @@ describe('deriveConversationId', () => {
     expect(deriveConversationId('thread-a')).toBe(a);
     expect(deriveConversationId('thread-b')).not.toBe(a);
     expect(a).not.toContain('thread-a');
-  });
-
-  it('toKasSessionId 只补一次前缀', () => {
-    expect(toKasSessionId('abc')).toBe('sess_abc');
-    expect(toKasSessionId('sess_abc')).toBe('sess_abc');
   });
 });

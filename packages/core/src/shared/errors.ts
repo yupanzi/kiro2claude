@@ -1,11 +1,4 @@
-/**
- * Shared error response primitives.
- *
- * Lives in `shared/` so both the Claude-compatible layer (`claude/`)
- * and the Kiro passthrough layer (`kiro/`) can emit the same wire format
- * without violating the project's "claude/ → kiro/ is single-directional"
- * dependency rule.
- */
+/** Shared error response primitives; in `shared/` so `claude/` and `kiro/` emit the same wire format. */
 
 export interface ErrorResponse {
   error: ErrorDetail;
@@ -17,11 +10,8 @@ export interface ErrorDetail {
 }
 
 /**
- * Build a Claude-compatible error envelope.
- *
- * The `type` field should be one of the Claude error type strings
- * (`invalid_request_error`, `authentication_error`, `api_error`, ...) so
- * downstream Claude SDKs can classify the error correctly.
+ * Claude-compatible error envelope; `type` must be a Claude error type
+ * (`invalid_request_error`, `api_error`, ...) so SDKs classify it.
  */
 export function createErrorResponse(errorType: string, message: string): ErrorResponse {
   return {

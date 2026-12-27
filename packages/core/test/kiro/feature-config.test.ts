@@ -13,7 +13,7 @@ const ON = 'create_response';
 
 describe('featureConfigKey', () => {
   it('matches the keys the upstream actually returns', () => {
-    // 2026-12-17 对 kiro-cli 3.11.1 录到的两个值为 "create_response" 的键
+    // 抓包录到的两个值为 "create_response" 的键
     expect([CREATE, AUX].sort()).toEqual([
       '8242f5d7e306898aef7ec21ccbe97fd8e9150efbe8f093b12c8dc8b7d46fb604',
       'd569f7177d4ed245e41336ec6eb9bdd58d6fb56e4c4701f71ea809c9b8ffaa8e',
@@ -22,37 +22,84 @@ describe('featureConfigKey', () => {
 });
 
 describe('parseFeatureConfiguration', () => {
-  const cases: Array<[string, Record<string, unknown>, boolean, string | undefined]> = [
-    ['no flags', {}, false, undefined],
-    ['vibe main session needs only the main flag', { [CREATE]: ON }, true, undefined],
+  // 实测矩阵:开关组合 → KAS 主会话请求。缺省开关 = profile 录到的默认模式(default-v2 或 vibe),
+  // 所以同一组开关在两种默认模式下可以走不同的 API。
+  const cases: Array<
+    [string, Record<string, unknown>, string, { createResponse: boolean; mainAgentMode?: string }]
+  > = [
+    ['no flags → GAR, default mode', {}, 'default-v2', { createResponse: false }],
     [
-      'default-v2 counts as auxiliary: main flag alone stays on GAR',
-      { [CREATE]: ON, [V2]: true },
-      false,
+      'main flag alone stays on GAR (default-v2 is auxiliary)',
+      { [CREATE]: ON },
       'default-v2',
+      { createResponse: false },
     ],
-    ['default-v2 with both flags', { [CREATE]: ON, [AUX]: ON, [V2]: true }, true, 'default-v2'],
-    ['auxiliary flag alone does nothing', { [AUX]: ON }, false, undefined],
-    ['any other arm value is off', { [CREATE]: 'control', [V2]: 'true' }, false, undefined],
+    [
+      'both flags → CreateResponse',
+      { [CREATE]: ON, [AUX]: ON },
+      'default-v2',
+      { createResponse: true },
+    ],
+    [
+      'explicit default-v2 with the main flag alone stays on GAR',
+      { [CREATE]: ON, [V2]: true },
+      'default-v2',
+      { createResponse: false, mainAgentMode: 'default-v2' },
+    ],
+    [
+      'all three → CreateResponse',
+      { [CREATE]: ON, [AUX]: ON, [V2]: true },
+      'default-v2',
+      { createResponse: true, mainAgentMode: 'default-v2' },
+    ],
+    [
+      'explicit false switches back to vibe',
+      { [V2]: false },
+      'default-v2',
+      { createResponse: false, mainAgentMode: 'vibe' },
+    ],
+    [
+      'vibe needs only the main flag',
+      { [CREATE]: ON, [V2]: false },
+      'default-v2',
+      { createResponse: true, mainAgentMode: 'vibe' },
+    ],
+    [
+      'vibe with both flags',
+      { [CREATE]: ON, [AUX]: ON, [V2]: false },
+      'default-v2',
+      { createResponse: true, mainAgentMode: 'vibe' },
+    ],
+    [
+      'default mode vibe: main flag alone is enough',
+      { [CREATE]: ON },
+      'vibe',
+      { createResponse: true },
+    ],
+    ['auxiliary flag alone does nothing', { [AUX]: ON }, 'default-v2', { createResponse: false }],
+    [
+      'other arm values are off; a non-boolean v2 flag counts as absent',
+      { [CREATE]: 'control', [V2]: 'true' },
+      'vibe',
+      { createResponse: false },
+    ],
   ];
-  for (const [name, configuration, createResponse, mainAgentMode] of cases) {
+  for (const [name, configuration, defaultMode, want] of cases) {
     it(name, () => {
-      expect(parseFeatureConfiguration({ configuration })).toEqual({
-        createResponse,
-        mainAgentMode,
-      });
+      expect(parseFeatureConfiguration({ configuration }, defaultMode)).toEqual(want);
     });
   }
 
   it('rejects a body without a configuration object instead of reading it as all-off', () => {
     for (const body of [undefined, '', {}, { configuration: null }, { configuration: [] }]) {
-      expect(parseFeatureConfiguration(body)).toBeUndefined();
+      expect(parseFeatureConfiguration(body, 'default-v2')).toBeUndefined();
     }
   });
 });
 
 describe('FeatureConfigService', () => {
-  const on = { configuration: { [CREATE]: ON } };
+  // 两个开关都开:不论 profile 的默认模式是什么都走 CreateResponse,这组用例只测缓存与刷新
+  const on = { configuration: { [CREATE]: ON, [AUX]: ON } };
   const MIN = 60_000;
   /** 让后台刷新落定 */
   const settle = () => new Promise((resolve) => setImmediate(resolve));

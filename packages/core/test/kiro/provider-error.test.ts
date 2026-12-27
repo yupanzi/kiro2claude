@@ -141,7 +141,7 @@ describe('matchQuotaExhausted', () => {
   });
 
   it('keeps genuine 429 throttling retryable (declared reason only, no prose scan)', () => {
-    // ★ 反向守卫:429 上误判的代价是把可重试的限流变成硬停,所以只认声明的 reason
+    // 反向守卫:429 上误判的代价是把可重试的限流变成硬停,所以只认声明的 reason
     for (const reason of [
       'INSUFFICIENT_MODEL_CAPACITY',
       'CREDIT_CONSUMPTION_RATE_EXCEEDED',
@@ -161,8 +161,7 @@ describe('matchQuotaExhausted', () => {
 });
 
 describe('matchModelCapacityReason', () => {
-  // Bodies below are verbatim shapes observed from upstream during a real
-  // model-capacity event.
+  // Bodies below are verbatim upstream shapes from a real model-capacity event.
   it('detects MODEL_TEMPORARILY_UNAVAILABLE in the real 500 body', () => {
     const body =
       '{"message":"Encountered unexpectedly high load when processing the request, please try again.","reason":"MODEL_TEMPORARILY_UNAVAILABLE"}';
@@ -192,12 +191,9 @@ describe('matchModelCapacityReason', () => {
   });
 
   it('trusts the declared reason over a token mentioned in prose', () => {
-    // ★ Precedence guard. The body *names* a different reason and merely quotes
-    // the capacity token inside `message` (upstreams echo diagnostics, and
-    // client content can contain anything). A body-wide substring scan would
-    // relabel this generic failure as a capacity shortage and stamp the wrong
-    // token into the `capacity_reason` log field — the exact text-matching
-    // failure mode 踩坑「跨模型对照」 exists to end.
+    // Precedence guard: the body declares another reason and only quotes the capacity
+    // token in `message`. A body-wide scan would relabel it as a capacity shortage and log
+    // the wrong `capacity_reason` — the failure mode 踩坑「跨模型对照」 exists to end.
     const body =
       '{"message":"Internal failure; not MODEL_TEMPORARILY_UNAVAILABLE","reason":"INTERNAL_ERROR"}';
     expect(matchModelCapacityReason(body)).toBeUndefined();
@@ -215,11 +211,8 @@ describe('matchModelCapacityReason', () => {
   });
 
   it('treats an empty declared reason as "nothing declared" and still scans', () => {
-    // ★ `{"reason":""}` names nothing. If the empty string counted as a
-    // declaration it would suppress the fallback scan below it, dropping the
-    // body back to `transient` → 502 — precisely the outcome the 503
-    // relabelling exists to remove. Same evidence class as the `reason:null`
-    // case below, which upstream really does send.
+    // `{"reason":""}` declares nothing. Counting it would suppress the fallback scan and
+    // drop the body back to `transient` → 502.
     expect(matchModelCapacityReason('{"reason":"","detail":"MODEL_TEMPORARILY_UNAVAILABLE"}')).toBe(
       'MODEL_TEMPORARILY_UNAVAILABLE',
     );
@@ -231,10 +224,8 @@ describe('matchModelCapacityReason', () => {
   });
 
   it('returns undefined for the generic 500 body (reason:null)', () => {
-    // ★ This is the discriminator that matters: a sizeable share of the
-    // failures in a real capacity event carried this body instead. It says
-    // "please try again" but names no reason, so the upstream state really is
-    // unknown → must stay `transient`, not `overloaded`.
+    // The discriminator that matters: many failures in a real capacity event carried this body.
+    // It names no reason, so the upstream state is unknown → `transient`, not `overloaded`.
     const body =
       '{"message":"Encountered an unexpected error when processing the request, please try again.","reason":null}';
     expect(matchModelCapacityReason(body)).toBeUndefined();

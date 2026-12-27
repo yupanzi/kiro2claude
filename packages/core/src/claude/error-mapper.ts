@@ -1,28 +1,17 @@
 /**
  * Provider → HTTP error mapper.
  *
- * Two audiences, two surfaces:
+ *   - **Logs** keep the upstream-aware vocabulary ("upstream", "Kiro") for operators.
+ *   - **Response body** is neutral: it speaks of "the service" and never names or
+ *     hints at the upstream backend.
  *
- *   - **Logs** (`log.warn` / `log.error`) keep the upstream-aware vocabulary
- *     ("upstream", "Kiro") so operators can debug. These never reach the
- *     downstream client.
- *   - **Response body** (`createErrorResponse(...)`) is neutral: it speaks of
- *     "the service" without naming or hinting at the upstream backend. The
- *     downstream client should perceive kiro2claude as an independent API
- *     and treat 4xx/5xx as standard HTTP signals, not as "the gateway's
- *     upstream had an issue."
+ * 分类与格式化分离:`classifyProviderError` 是**唯一**的状态/文案/Retry-After 真相源(含日志),
+ * `mapProviderError` 只把它格式化成 Claude 错误体;OpenAI 端点复用同一个分类再格式化(openai/
+ * error-mapper.ts),两端状态码与中性文案一致。
  *
- * 分类与格式化分离:`classifyProviderError` 是**唯一**的状态/文案/Retry-After
- * 真相源(含日志),`mapProviderError` 只负责把它格式化成 Claude 错误体。OpenAI
- * 端点复用同一个 `classifyProviderError` 再格式化成 OpenAI 形状(openai/
- * error-mapper.ts),两端的状态码/中性文案/leak 安全永远一致。
- *
- * Dispatches on `ProviderError.kind.kind` via a switch whose `default` arm is
- * `assertNever` — a new `ProviderErrorKind` variant that isn't handled is a tsc
- * error there, not a silent fall-through into the 502 fallback below. Anything
- * that isn't a `ProviderError` (token manager failures, unexpected throws) does
- * fall back to 502 with a generic message; the underlying `err.message` (which
- * may contain "Kiro API ..." text) is logged only, never sent.
+ * The switch's `default` arm is `assertNever`, so an unhandled `ProviderErrorKind`
+ * variant is a tsc error. Anything that isn't a `ProviderError` falls back to 502
+ * with a generic message; `err.message` is logged only, never sent.
  */
 
 import type { FastifyReply } from 'fastify';
@@ -43,10 +32,8 @@ export interface ClassifiedProviderError {
 }
 
 /**
- * 把 provider 抛出的错误分类成 `{status, errorType, message, retryAfterSeconds}`。
- * **含日志副作用**(每种 kind 记不同的运维字段,与下游格式无关)。返回的
- * message 一律中性。这是状态/文案的唯一真相源;新增 case 必须保持文案中性
- * (leak 规则)。
+ * 把 provider 抛出的错误分类成 `{status, errorType, message, retryAfterSeconds}`。**含日志副作用**
+ * (每种 kind 记不同的运维字段)。新增 case 必须保持文案中性(leak 规则)。
  */
 export function classifyProviderError(err: unknown): ClassifiedProviderError {
   const log = getLogger();
@@ -68,8 +55,7 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
           message: 'Input is too long. Reduce the size of your messages.',
         };
       case 'quota_exhausted':
-        // 402 + Anthropic 原生的 billing_error:SDK 不重试;上游若是 429 限流形态的额度耗尽,
-        // 转成 402 正是为了不让客户端对着下个周期才重置的额度退避重试(踩坑「额度耗尽」)。
+        // 402 billing_error:SDK 不重试,客户端不会对着下个周期才重置的额度退避重试(踩坑「额度耗尽」)。
         log.warn({
           msg: 'upstream quota exhausted',
           status: err.kind.status,
@@ -82,8 +68,8 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
             'Service quota exhausted. Please try again later or contact the service administrator.',
         };
       case 'thinking_signature_invalid':
-        // Only reachable after the executor's one strip-retry also failed (or the
-        // body carried no reasoningContent to strip). Neutral wording, no upstream body.
+        // Only reachable after the executor's strip-retry also failed (or there was
+        // no reasoningContent to strip).
         log.warn({ msg: 'upstream rejected thinking signature', status: err.kind.status });
         return {
           status: 400,
@@ -93,8 +79,8 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
         };
       case 'bad_request':
         log.warn({ msg: 'upstream: bad request', status: err.kind.status, body: err.body });
-        // Do NOT forward `err.body` here — the upstream body can carry
-        // backend-identifying signals (e.g. AWS Smithy `__type` fields).
+        // Do NOT forward `err.body`: it can carry backend-identifying signals
+        // (e.g. AWS Smithy `__type` fields).
         return {
           status: 400,
           errorType: 'invalid_request_error',
@@ -125,20 +111,16 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
           retryAfterSeconds: err.kind.retryAfterSeconds,
         };
       case 'overloaded':
-        // Upstream *named* a capacity shortage (token set + precedence:
-        // `matchModelCapacityReason`). Goes through `upstreamErrorWire` so the
-        // pre-stream and mid-stream capacity signals are the same
-        // status/type/message triple by construction, not by convention.
+        // Upstream *named* a capacity shortage (`matchModelCapacityReason`). Goes
+        // through `upstreamErrorWire` so pre-stream and mid-stream capacity signals
+        // are the same status/type/message by construction.
         //
-        // Always 503, never a pass-through of the upstream 5xx the way
-        // `transient` passes 503/504: 503 is the only status this codebase pairs
-        // with `overloaded_error`, and the only 5xx RFC 9110 defines
-        // `Retry-After` for. The upstream original stays in `upstream_status`.
+        // Always 503, never a pass-through of the upstream 5xx: 503 is the only
+        // status paired with `overloaded_error` and the only 5xx RFC 9110 defines
+        // `Retry-After` for. The original stays in `upstream_status`.
         //
-        // `capacity_reason` is deliberately NOT logged here — the executor
-        // already logs it, for the 429 shape too, and is the only site that
-        // constructs this kind. A second copy would double-count 5xx against
-        // 429 in that dimension (guard: test/static/log-capacity-reason.test.ts).
+        // `capacity_reason` is NOT logged here: the executor owns it
+        // (test/static/log-capacity-reason.test.ts).
         log.error({
           msg: 'upstream model capacity unavailable',
           upstream_status: err.kind.status,
@@ -148,13 +130,9 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
         return { ...upstreamErrorWire(true), retryAfterSeconds: err.kind.retryAfterSeconds };
       case 'transient': {
         const upstream = err.kind.status;
-        // Forward upstream status verbatim when it carries well-defined
-        // HTTP-client semantics:
-        //   408 Request Timeout      → downstream should retry with backoff
-        //   503 Service Unavailable  → downstream should respect Retry-After
-        //   504 Gateway Timeout      → downstream knows the gateway→upstream hop timed out
-        // For 500/501/502 and 505+, the upstream is in an unknown failure state
-        // and 502 Bad Gateway is the IANA-recommended response.
+        // Forward 408 / 503 / 504 verbatim (well-defined client semantics: retry
+        // with backoff / respect Retry-After / upstream hop timed out). 500/501/502
+        // and 505+ mean an unknown upstream failure state → 502.
         const downstream =
           upstream === 408 || upstream === 503 || upstream === 504 ? upstream : 502;
         log.error({
@@ -178,18 +156,14 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
           message: 'Service is unreachable. Please retry.',
         };
       default:
-        // A new `ProviderErrorKind` variant that isn't handled above is a tsc
-        // error here. Without this arm the switch would just fall through to
-        // the non-provider 502 below and the variant would be silently
-        // mapped to "Service encountered an internal error." — exactly the
-        // "looks like the gateway broke" outcome `overloaded` exists to end.
+        // An unhandled `ProviderErrorKind` variant is a tsc error here instead of
+        // silently falling through to the generic 502 below.
         return assertNever(err.kind);
     }
   }
 
-  // Fallback: any non-ProviderError (e.g. token manager failures).
-  // The original message is logged for debugging but NOT sent downstream —
-  // it may contain "Kiro API ..." / "RefreshTokenInvalid" / etc.
+  // Fallback: any non-ProviderError (e.g. token manager failures). The original
+  // message is logged but NOT sent downstream (may name the upstream).
   const msg = err instanceof Error ? err.message : String(err);
   log.error({ msg: 'Kiro API call failed (non-provider error)', error: msg });
   return {
@@ -212,12 +186,8 @@ export function mapProviderError(err: unknown, reply: FastifyReply): void {
 }
 
 /**
- * Map a `ConversionError` into the expected 400 body.
- *
- * Kept separate from `mapProviderError` because conversion failures come
- * from `src/claude/converter.ts`, not from the provider layer, and
- * they have a different two-variant discriminator (`code` field instead
- * of `kind`).
+ * Map a `ConversionError` (from `converter.ts`, discriminated by `code`) into the
+ * expected 400 body.
  */
 export function mapConversionError(
   code: 'UnsupportedModel' | 'EmptyMessages' | 'InvalidRole',

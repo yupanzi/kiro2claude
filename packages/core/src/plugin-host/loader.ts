@@ -10,13 +10,8 @@ interface DiscoveredPlugin {
 }
 
 /**
- * Discover plugins from node_modules: any package whose package.json declares
- * the keyword 'kiro2claude-plugin'. First-party bundled plugins (metering,
- * derived) are ordinary dependencies of @kiro2claude/core, so they land in
- * node_modules and are discovered here exactly like third-party / npm plugins.
- *
- * Loader failures are isolated per-plugin: a broken plugin is skipped with
- * a warn log, the host still boots with the remaining plugins.
+ * Discover node_modules packages with keyword 'kiro2claude-plugin' (first-party
+ * plugins included). A broken plugin is skipped with a warn; the host still boots.
  */
 export async function discoverPlugins(args: {
   nodeModulesRoot: string;

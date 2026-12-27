@@ -1,7 +1,7 @@
 /**
  * Responses API 流式事件编码器:Claude `SseEvent` → 严格的 Responses SSE 事件序列。
  *
- * Codex 对该序列**极其挑剔**(实测踩坑):
+ * Codex 对该序列很挑剔:
  *   - 文本必须 `output_item.added(message)` → `content_part.added` → `output_text.delta`
  *     → `output_text.done` → `content_part.done` → `output_item.done`;缺 content_part.added
  *     会导致 Codex 丢弃全部 delta(`OutputTextDelta without active item`)。
@@ -15,11 +15,10 @@
  *   (请求侧收集,见 responses/converter.ts),名字对不上就会错编成 function_call。
  *   ⚠ 这类工具**不能边收边发**:上游给的是替身 schema `{"input":"…"}` 的 partial
  *   JSON,逐块转发等于把 JSON 碎片当裸文本喂给客户端。必须缓冲到 block 结束、解出
- *   `input` 再一次性发 delta+done(实测 Codex 接受单次 delta)。
+ *   `input` 再一次性发 delta+done(Codex 接受单次 delta)。
  *
  * usage 用 StreamContext 原始 token(不经 buildClaudeUsagePayload,理由同 chat 端点)。
- * Claude 明文 thinking → reasoning summary item(惰性开:首个 thinking_delta 才产 item,见
- * reasoningDelta;summary 通道,兼容面最广)。
+ * Claude 明文 thinking → reasoning summary item(惰性开,见 reasoningDelta;summary 通道兼容面最广)。
  *
  * ★ 推理往返(`reasoningModelId` 非空 = 客户端声明了 `include:["reasoning.encrypted_content"]`):
  *   Claude 的 signature 与 GPT 的不透明推理装进信封放在 `encrypted_content`,客户端下一轮
@@ -116,7 +115,6 @@ export class ResponsesEventEncoder {
     return namespace ? { namespace } : {};
   }
 
-  /** 把事件对象序列化成一行 SSE(带自增 sequence_number)。 */
   private line(obj: Record<string, unknown>): string {
     obj.sequence_number = this.seq++;
     return `data: ${JSON.stringify(obj)}\n\n`;
@@ -154,11 +152,9 @@ export class ResponsesEventEncoder {
           | { type?: string; id?: string; name?: string }
           | undefined;
         const idx = ev.data.index as number;
-        // text block 惰性开:等首个 text_delta 才发 output_item.added(见 textDelta),
-        // 避免「模型直接调工具、无前导文本」时产出空 message item(Codex 会误判成
-        // 空的 last agent message)。tool_use 立即开 function_call item。
+        // text / thinking block 惰性开(等首个 delta,见 textDelta / reasoningDelta):直接调工具时
+        // 不产空 message item(Codex 会误判成空的 last agent message)。tool_use 立即开 item。
         if (cb?.type === 'tool_use') return this.openFunctionCall(idx, cb.id, cb.name ?? 'tool');
-        // text / thinking block 均惰性开(等首个 delta):见 textDelta / reasoningDelta
         return [];
       }
 
@@ -231,8 +227,7 @@ export class ResponsesEventEncoder {
   }
 
   private textDelta(text: string, claudeIdx: number): string[] {
-    // 惰性开 message:首个 text_delta 到达才发 output_item.added + content_part.added,
-    // 用该 delta 的 block index(content_block_stop 据此关闭)。
+    // 用首个 delta 的 block index 开 item(content_block_stop 据此关闭)。
     const out: string[] = [];
     if (!this.current || this.current.kind !== 'message') {
       out.push(...this.openMessage(claudeIdx));
@@ -276,8 +271,7 @@ export class ResponsesEventEncoder {
   }
 
   private reasoningDelta(text: string, claudeIdx: number): string[] {
-    // 惰性开 reasoning item:首个 thinking_delta 到达才发 output_item.added +
-    // reasoning_summary_part.added,用该 delta 的 block index(content_block_stop 据此关闭)。
+    // 用首个 delta 的 block index 开 item(content_block_stop 据此关闭)。
     const out: string[] = [];
     if (!this.current || this.current.kind !== 'reasoning') {
       out.push(...this.openReasoning(claudeIdx));
@@ -364,8 +358,7 @@ export class ResponsesEventEncoder {
   private argsDelta(partial: string): string[] {
     if (!this.current || this.current.kind !== 'function_call') return [];
     this.current.args += partial;
-    // freeform:只累积。此刻手里是 `{"input":"…"}` 的 JSON 碎片,发出去会被客户端
-    // 当成工具原始文本(见文件头红线);完整文本在 closeCustomToolCall 一次性发。
+    // freeform 只累积(JSON 碎片不能当裸文本发,见文件头),在 closeCustomToolCall 一次性发。
     if (this.isCustom(this.current.name)) return [];
     return [
       this.line({
@@ -447,8 +440,8 @@ export class ResponsesEventEncoder {
   }
 
   /**
-   * freeform:delta 在这里才发(累积期只缓冲,见 argsDelta)。载荷是解包后的裸文本,
-   * 空输入给 ""——**不是** "{}",那是 JSON 工具的兜底,对裸文本工具是一段垃圾内容。
+   * freeform 的 delta 在这里才发。载荷是解包后的裸文本,空输入给 "" 而不是 "{}"
+   * ("{}" 是 JSON 工具的兜底,对裸文本工具是垃圾内容)。
    */
   private closeCustomToolCall(cur: ToolCallItem): ClosedItem {
     const input = unwrapFreeformArgs(cur.args);
@@ -481,9 +474,8 @@ export class ResponsesEventEncoder {
 
   private closeFunctionCall(cur: ToolCallItem): ClosedItem {
     const out: string[] = [];
-    // 空输入工具:上游无 input_json_delta → args 停在 ""(非法 JSON,Codex serde_json
-    // 解析报错)。补 "{}" 使 arguments 合法,delta+done 两通道一致——与非流式
-    // `parseCompletedToolInput` 的空串 → `{}` 归一对齐。
+    // 空输入工具的 args 停在 ""(非法 JSON,Codex 解析报错):补 "{}",delta+done 一致,
+    // 与非流式 `parseCompletedToolInput` 的空串 → `{}` 对齐。
     if (cur.args.length === 0) {
       cur.args = '{}';
       out.push(
@@ -518,9 +510,8 @@ export class ResponsesEventEncoder {
   }
 
   /**
-   * 关闭当前 open item(发 done 事件、回填完整文本/参数、进 completedItems)。幂等。
-   * 各形态的收尾细节在 closeX;「output_item.done 与 completedItems 必须成对」这条不变量
-   * **只在这里**出现一次,新增 item 形态别把它抄进 closeX。
+   * 关闭当前 item,幂等。各形态细节在 closeX;「output_item.done 与 completedItems 成对」
+   * 只在这里写一次,新增形态别抄进 closeX。
    */
   private closeCurrent(): string[] {
     const cur = this.current;

@@ -1,7 +1,7 @@
 /**
  * 多图图例(prependImageLegend):一条 Kiro 消息里 ≥2 张图且至少一张来自 tool_result 时,
- * content 开头加一行「image k = …」。真实上游实测(2026-09-09,6 张图、不透明 id):
- * 只靠 tool_result 里的序号占位符两模型 4/4 错位,正文加图例 4/4 全对。
+ * content 开头加一行「image k = …」。真实上游上(6 张图、不透明 id)只靠 tool_result 里的
+ * 序号占位符两模型 4/4 错位,正文加图例 4/4 全对。
  */
 import { describe, expect, it } from 'vitest';
 import { convertRequest } from '../../src/claude/converter.js';

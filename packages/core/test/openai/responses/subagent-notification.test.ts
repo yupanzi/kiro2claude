@@ -1,5 +1,5 @@
 /**
- * Codex multi-agent 的 `<subagent_notification>` 与子会话 id(对齐 kiro-cli 2.23.1 抓包):
+ * Codex multi-agent 的 `<subagent_notification>` 与子会话 id(对齐 kiro-cli 抓包):
  *   - 子 agent 完成后 Codex 紧跟 `wait` 的工具输出插一条只含通知的 user 消息;kiro-cli 里子 agent 的
  *     结果是 `invoke_sub_agent` 的 tool result、父会话 acid 不变 → 通知不开新轮次,上送内容不变;
  *   - 这条 Codex 约定只在 Responses 适配层生效:Messages / Chat 里同样的文本照常算新轮次;

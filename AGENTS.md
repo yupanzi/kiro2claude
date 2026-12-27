@@ -4,7 +4,7 @@
 
 ## 项目一句话
 
-把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude 5.5(Opus / Sonnet / Haiku)+ Sonnet 5(Claude Code auto 模式分类器的默认模型)+ GPT-5.6(Sol / Terra / Luna)+ amazon-ergo 走**完全相同**的上游,两个协议端点都可用。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 24.22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
+把 kiro-cli(Kiro 后端)包装成 Claude + OpenAI 双协议代理:Claude / GPT / amazon-ergo 全部模型(含 Claude Code auto 模式分类器默认的 Sonnet 5)走**完全相同**的上游,两个协议端点都可用,清单见 README「支持的模型」。MIT;内置插件 `metering`(计量)、`derived`(credit 反演)。Node ≥ 24.22 / TypeScript / ESM NodeNext / Fastify / pnpm workspace。
 
 ## Monorepo 边界
 
@@ -19,7 +19,7 @@ docker/Dockerfile               单一发布镜像(core + 两个内置插件)
 .github/workflows/              ci.yml 全 workspace lint+typecheck+test;release.yml 发版
 ```
 
-插件都是普通 npm 包:loader 只扫 core 所在 `node_modules` 第一层(含 `@scope/` 下一层、不递归)里带 `kiro2claude-plugin` keyword 的包,内置与第三方同一机制。
+插件是普通 npm 包:loader 只扫 core 所在 `node_modules` 第一层(含 `@scope/` 下一层、不递归)里带 `kiro2claude-plugin` keyword 的包,内置与第三方同一机制。
 
 ## 架构地图
 
@@ -41,7 +41,8 @@ packages/core/src/
 │                    tool-call-text.ts(泄漏工具调用;头注释 = 全部红线)、tool-use-sequence.ts(`parseCompletedToolInput`)、
 │                    reasoning-envelope.ts(推理往返信封)
 └── openai/          OpenAI 兼容层,语义核心复用 claude:freeform-tool.ts(`type:"custom"` 替身编解码)、
-                     stream- / non-stream-transport.ts(chat + responses 共用)、responses/(Responses API)
+                     stream- / non-stream-transport.ts(chat + responses 共用)、responses/(Responses API)、
+                     web-search.ts(Codex standalone search 端点)
 ```
 
 **依赖方向**(不得反向):`shared → kiro → claude → openai → routes → index`。`openai/ → claude/` 靠 review 约束,biome `noRestrictedImports` 只管两个内置插件。
@@ -60,7 +61,7 @@ packages/core/src/
 | 身份覆写 | `IDENTITY_OVERRIDE_DIRECTIVE` 头注释(`KIRO2CLAUDE_IDENTITY_OVERRIDE` 默认关) |
 | 网关往对话里塞了哪些文本 | `converter.ts` 文件头导出常量 + `prependImageLegend` / `imagePlaceholder` |
 | 上游 status → 下游 status | `kiro/provider-error.ts`(`classifyErrorBody` / `matchQuotaExhausted` / `MODEL_CAPACITY_REASONS`)→ `classifyProviderError`(`claude/error-mapper.ts`);`/kiro/usage` 见 `translateUsageError`(`routes/kiro.ts`) |
-| 上游 wire / fixture 升版本 | `fixtures/kiro-cli-profile.json` + `kiro/client-profile.ts`;抓包 `scripts/capture-kiro-cli.sh` → commit `fixtures/`;版本号由 `.releaserc.json` 从 fixture 派生 |
+| 上游 wire / fixture 升版本 | `fixtures/kiro-cli-profile.json` + `kiro/client-profile.ts`;抓包 `scripts/capture-kiro-cli.sh` → commit `fixtures/`;版本号由 `.releaserc.json` 从 fixture 派生;OIDC 刷新不在 fixture,对照 `test/manual/oidc-refresh-capture.sh` |
 | 对话走哪条上游 API / 主会话模式 | `kiro/feature-config.ts` 头注释;转换在 `kiro/create-response/` |
 | 重试头 | `applyRetryHeaders`(格式,`kiro/retry-executor.ts`)+ `RETRY_HEADERS`(各操作,`kiro/operation-request.ts`);守卫 `test/kiro/{retry-headers,wire-order}.test.ts`;PITFALLS「重试头」 |
 | plugin 注入 `usage` / `kiro.*` meta 键 | `event.addExtension` / `overrideStandardField`;meta 键**同改三处**:`buildKiroUsageFinishEvent`、`plugin-api/src/types.ts` `getMeta`、PLUGIN-DEVELOPMENT「Meta 键」,守卫 `test/static/usage-meta-contract.test.ts` |
@@ -167,9 +168,9 @@ packages/core/src/
 - **Codex 只说 Responses**:编码器红线在 `openai/responses/response-stream.ts` 头注释,改前先跑真实 Codex(`tools/codex/`)
 - **Codex code mode**:判别只看 `input[0]` 的 `additional_tools` 在不在;namespace 展开与写回(`expandNamespaces`)、`agent_message` 三类必转(`convertAgentMessage`)、freeform 流式缓冲到 block 结束。守卫 `test/openai/responses/subagent-wire.test.ts` + `test/static/freeform-tool-contract.test.ts`
 - **Messages hosted WebSearch**:`websearch.ts` 保留协议与失败语义,同名普通 function 不能被劫持。守卫 `test/claude/websearch-transport.test.ts`
-- **Codex 侧无法用 web search**:要支持是新功能,不是转发能解决的
+- **Codex 侧的 web search**:只走 standalone search(客户端开两个开关)→ `/alpha/search`(`openai/web-search.ts`),只执行 `search_query`、不代抓网页;hosted `web_search` 不支持。守卫 `test/openai/web-search.test.ts`
 - **thinking / effort 的 wire 规则**:只有 adaptive 语义(`enabled` 归一、`budget_tokens` 丢弃、`between_tools` 归一成 disabled);effort 只看 `output_config.effort`、只发在顶层 `additionalModelRequestFields`;常开模型(`reasoning.alwaysOn`)不发 `thinking.type`;按模型的其余规则在 `buildAdditionalModelRequestFields` 头注释;history thinking 只走带签名的 `reasoningContent`,禁止拼 `<thinking>` 文本;请求侧不注入 thinking 提示词。守卫 `test/static/no-thinking-tag-stitching.test.ts` + `test/claude/converter-reasoning-content.test.ts` + `test/kiro/retry-executor-thinking-signature.test.ts`;见 PITFALLS「原生 reasoning / effort / system 的 wire 真相」
-- **会话身份映射到 kiro-cli / 推理往返**:按 KAS 形态映射、别每请求随机 id(GPT 每轮冷价);subagent 是独立会话、root 指父;GPT 推理经信封回传、绑定 modelId,网关不存状态;Messages 的 `redacted_thinking` 只在带工具调用的消息上下发。守卫 `test/claude/converter-conversation-identity.test.ts` + `test/openai/responses/{reasoning-roundtrip,subagent-notification}.test.ts` + `test/claude/opaque-gpt-reasoning.test.ts`;复跑 `test/manual/session-{isolation,concurrency}-live.mjs`
+- **会话身份映射到 kiro-cli / 推理往返**:按 KAS 形态映射、别每请求随机 id(GPT 每轮冷价;客户端没声明会话时由对话开头派生);subagent 是独立会话、root 指父;GPT 推理经信封回传、绑定 modelId,网关不存状态;Messages 的 `redacted_thinking` 只在带工具调用的消息上下发。守卫 `test/claude/converter-conversation-identity.test.ts` + `test/openai/responses/{reasoning-roundtrip,subagent-notification}.test.ts` + `test/claude/opaque-gpt-reasoning.test.ts`;复跑 `test/manual/session-{isolation,concurrency}-live.mjs`
 - **derived 反演用 Kiro 的计价,不是 Anthropic 标价**:每个 Claude 模型在 `CLAUDE_MODELS`(`plugin-derived/src/derive.ts`)一行写全;漏填只会静默 `unknown_model`,守卫 `test/static/derived-price-coverage.test.ts`;新模型先跑 `test/manual/claude-rate-probe.ts` 标定
 - **GPT credit 锚定与缓存反演**:成本锚定 `credits×0.04`,缓存按 GPT 自己的公式由 credits 反演;**绝不给 GPT 在 `CLAUDE_MODELS` 登记一行**;常数在 `creditAnchoredBreakdown` 头注释
 

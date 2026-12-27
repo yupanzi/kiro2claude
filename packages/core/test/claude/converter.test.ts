@@ -296,7 +296,7 @@ describe('convertRequest - tool description cap', () => {
 
   it('does not truncate a description within the default 32768 cap', () => {
     // 20000 < 默认 32768(32K):Workflow(18780)这类合法大工具描述不能被截。
-    // 实测 Kiro 接受 >=1,000,000 字符,cap 只防单个畸形 description。
+    // Kiro 接受 >=1,000,000 字符,cap 只防单个畸形 description。
     const tools = descOf(convertRequest(reqWithDesc('x'.repeat(20000))));
     expect(tools.length).toBe(20000);
   });
@@ -1024,7 +1024,7 @@ describe('convertRequest - merge consecutive assistant messages (Issue #79)', ()
 });
 
 describe('convertRequest - system text folds into the first user message', () => {
-  // Kiro 没有 system 字段,additionalContext 上游静默丢弃(2026-09-10 实测),system 只能作为
+  // Kiro 没有 system 字段,additionalContext 上游静默丢弃,system 只能作为
   // user 文本进模型。契约:前置到**首条** user 消息正文,不造任何 assistant 轮次(守卫见
   // test/static/no-fabricated-turns.test.ts)。网关不注入任何 thinking 前缀,故可以整串 toBe 精确钉形态。
   const SYSTEM = 'You are a helpful coding assistant.';
@@ -1074,10 +1074,9 @@ describe('convertRequest - system text folds into the first user message', () =>
   });
 
   it('folds into the first *user* message even when the client leads with an assistant message', () => {
-    // OpenAI chat UIs send [assistant greeting, user]. The Kiro history then opens
-    // with an assistant turn; a 2026-09-11 live probe confirmed the upstream accepts
-    // that shape and the model answers normally (test/manual/inserted-content-live.mjs,
-    // scenario `leading-assistant`).
+    // OpenAI chat UIs send [assistant greeting, user], so the Kiro history opens with
+    // an assistant turn; the upstream accepts that shape and the model answers normally
+    // (test/manual/inserted-content-live.mjs, scenario `leading-assistant`).
     const result = withSystem([
       { role: 'assistant', content: 'leading' },
       { role: 'user', content: 'q' },
@@ -1223,7 +1222,7 @@ describe('convertRequest - system text folds into the first user message', () =>
 
 describe('convertRequest - identity override', () => {
   // 断言用 IDENTITY_OVERRIDE_DIRECTIVE 常量:文案微调不会让测试沉默 flake。
-  // 默认**关**:实测只有约三分之一生效(见 IDENTITY_OVERRIDE_DIRECTIVE 头注释)。
+  // 默认关:只有约三分之一生效(见 IDENTITY_OVERRIDE_DIRECTIVE 头注释)。
   const SYSTEM = 'You are a helpful coding assistant.';
 
   it('default (options omitted): no directive anywhere on the wire', () => {
@@ -1432,7 +1431,7 @@ describe('convertRequest - trailing run of user messages is the current turn', (
   });
 });
 
-describe('convertRequest - tool-search beta (20251119)', () => {
+describe('convertRequest - tool-search beta', () => {
   const realTools: ClaudeTool[] = [
     {
       name: 'get_weather',
@@ -1472,8 +1471,8 @@ describe('convertRequest - tool-search beta (20251119)', () => {
   }
 
   it('drops the synthetic tool_search marker and forwards real tools with full schema', () => {
-    // The marker tool has no input_schema; forwarding it 1:1 would produce a
-    // degenerate empty-schema tool that Kiro rejects with HTTP 400 (verified live).
+    // The marker has no input_schema; forwarding it 1:1 yields an empty-schema
+    // tool that Kiro rejects with HTTP 400.
     const req = baseRequest({
       messages: [{ role: 'user', content: 'hi' }],
       tools: [...realTools, regexMarker],
@@ -1701,10 +1700,10 @@ describe('interleaved system-role messages (Claude Code <system-reminder> blocks
 // Orphaned tool_use → synthesized tool_result
 // ============================================================================
 //
-// 回归护栏。未配对的 tool_use 补一条 status:error 的 tool_result 满足 Kiro 的配对约束,
+// 未配对的 tool_use 补一条 status:error 的 tool_result 满足 Kiro 的配对约束,
 // tool_use 本身不删:删掉会让模型失忆且客户端零感知(收到正常 200,只有网关日志留痕),
-// 补齐则模型看得到「这次调用被中断」。
-// 生产实测该场景会固化在客户端会话里反复重发(同一 tool_use_id 跨 12 个 reqId)。
+// 补齐则模型看得到「这次调用被中断」。该场景会固化在客户端会话里反复重发
+// (同一 tool_use_id 跨 12 个 reqId)。
 
 describe('convertRequest - orphaned tool_use gets a synthesized tool_result', () => {
   /** 展平 history + currentMessage 里所有 toolResults，避免断言硬编码索引。 */
@@ -1753,9 +1752,8 @@ describe('convertRequest - orphaned tool_use gets a synthesized tool_result', ()
     expect(cut?.status).toBe('error');
     expect(JSON.stringify(cut?.content)).toContain(INTERRUPTED_TOOL_RESULT_TEXT);
 
-    // ★ 核心回归点：tool_use 本身**没有**被从历史里删掉，且两个仍在**同一条**
-    // assistant 上、顺序不变（比 arrayContaining 更强：那个断言在两个 tool_use 被
-    // 拆到不同消息时也会通过，而那已经破坏了 Kiro 的 user/assistant 交替）。
+    // tool_use 没被删，且两个仍在同一条 assistant 上、顺序不变（arrayContaining 在
+    // 两个 tool_use 被拆到不同消息时也会通过，而那已破坏 user/assistant 交替）。
     const assistant = state.history.find((m) => m.kind === 'assistant');
     expect(assistant?.kind).toBe('assistant');
     if (assistant?.kind === 'assistant') {

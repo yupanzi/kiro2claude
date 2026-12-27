@@ -12,7 +12,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const port = Number(process.env.K2C_PROBE_PORT ?? 18931);
-const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/empty-response-2026-09-07');
+const reportDir = resolve(process.env.K2C_PROBE_REPORT_DIR ?? 'test-results/empty-response');
 const image = process.env.K2C_PROBE_CODEX_IMAGE ?? 'kiro2claude-codex:validation-latest';
 const hostBase = `http://127.0.0.1:${port}`;
 const successText = 'EMPTY_PROBE_RECOVERED';

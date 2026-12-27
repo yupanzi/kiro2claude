@@ -1,31 +1,16 @@
 /**
  * Zod schema for `POST /claude/v1/messages` request bodies.
  *
- * This schema is **additive**: it can be wired into `handlers.ts` to
- * replace the existing `as unknown as MessagesRequest` double-cast with a
- * real runtime check.
+ * Permissive by design (an API-compatible proxy, not an authoritative validator):
  *
- * ## Design philosophy: be permissive, normalize aggressively
+ * - Only the fields the converter needs (`model`, `max_tokens`, `messages`) are
+ *   strictly typed; everything else is `z.unknown()`, normalized in `.transform()`.
+ * - `messages[]` items are `z.unknown()`: content-block handling lives in
+ *   `converter.ts`; duplicating it here would drift.
+ * - Unknown top-level fields pass through so new Claude API fields don't bounce.
  *
- * This is an API-compatible proxy, not an authoritative validator — the
- * goal is to accept **any request the old double-cast would have accepted**
- * and never start returning 400 on previously-working inputs. Concretely:
- *
- * - Only the three fields the downstream converter absolutely needs
- *   (`model`, `max_tokens`, `messages`) are strictly typed. Everything
- *   else is `z.unknown()` with normalization in the `.transform()` step.
- * - `messages[]` items are `z.unknown()`: the rich `ContentBlock` union
- *   validation lives in `converter.ts` and has years of production
- *   battle-testing; duplicating it here would create drift.
- * - Unknown top-level fields pass through (`.passthrough()`) so
- *   new Claude API fields don't bounce requests.
- *
- * ## Single source of truth for normalization
- *
- * `preprocessSystem` and `normalizeThinking` are imported from `types.ts`
- * so the schema and every consumer see identical `system` and `thinking`
- * shapes (`thinking` keeps only `type` + `display`; `budget_tokens` is dropped —
- * only adaptive semantics are supported).
+ * `preprocessSystem` / `normalizeThinking` come from `types.ts`, so every consumer
+ * sees identical `system` and `thinking` shapes.
  */
 
 import { z } from 'zod';
@@ -56,8 +41,7 @@ export const messagesRequestSchema = z
       invalid_type_error: 'messages must be an array',
     }),
 
-    // Optional; schema is intentionally loose on shape — the converter
-    // validates deeper structure and emits friendlier errors.
+    // Optional and loosely typed; the converter handles deeper structure.
     stream: z.boolean().optional(),
     system: z.unknown().optional(),
     tools: z.array(z.unknown()).optional(),
@@ -68,8 +52,6 @@ export const messagesRequestSchema = z
   })
   .passthrough()
   .transform((raw): MessagesRequest => {
-    // Reuse the shared normalizers so the schema and the existing
-    // hand-rolled code path produce byte-identical outputs.
     return {
       model: raw.model,
       max_tokens: raw.max_tokens,
@@ -115,14 +97,7 @@ export const countTokensRequestSchema = z
 // Error formatting
 // ============================================================================
 
-/**
- * Flatten a zod error into a single human-readable string suitable for an
- * `invalid_request_error` reply body.
- *
- * The order of fields in the output matters for clients that only read
- * the first 200 chars of the error message — we list missing required
- * fields first, then type mismatches, then everything else.
- */
+/** Flatten a zod error into one string for an `invalid_request_error` reply body. */
 export function formatRequestError(error: z.ZodError): string {
   const lines: string[] = [];
   for (const issue of error.issues) {

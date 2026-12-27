@@ -1,7 +1,6 @@
 import { getLogger } from '../../../shared/logger.js';
 import type { Frame } from '../../parser/frame.js';
 
-/** 事件类型枚举 */
 export type EventType =
   | 'AssistantResponse'
   | 'ToolUse'
@@ -11,7 +10,6 @@ export type EventType =
   | 'Metadata'
   | 'Unknown';
 
-/** 从事件类型字符串解析 */
 export function parseEventType(s: string): EventType {
   switch (s) {
     case 'assistantResponseEvent':
@@ -31,7 +29,6 @@ export function parseEventType(s: string): EventType {
   }
 }
 
-/** 从帧解析事件 */
 export function eventFromFrame(frame: Frame): Event {
   const messageType = frame.messageType() ?? 'event';
 
@@ -87,9 +84,8 @@ function parseEvent(frame: Frame): Event {
     }
     case 'ToolUse': {
       const payload = eventPayload(frame);
-      // Type assertions do not validate wire data. In particular, a string
-      // "false" is truthy and would release unfinished input as an executable
-      // tool call; an object input would become "[object Object]" when joined.
+      // Validate wire types: a string "false" is truthy and would release unfinished input
+      // as an executable call; an object input would join as "[object Object]".
       if (
         typeof payload?.name !== 'string' ||
         !payload.name.trim() ||
@@ -127,13 +123,12 @@ function parseEvent(frame: Frame): Event {
       };
     }
     case 'ReasoningContent': {
-      // 原生 reasoning event。payload 有两支:
-      //   - { "text": "fragment", "signature"?: "<base64 签名>" }:Claude 的明文推理,与 Anthropic
-      //     Extended Thinking 的 thinking_delta / signature_delta 1:1 对应;GPT-5.6 / ergo 也是这个
-      //     形态,但文本只是占位 `...`,推理在签名的密文里。
-      //   - { "redactedContent": "<加密 blob>" }:推理联合类型的另一支(与请求侧 `ReasoningContent`
-      //     同形),CreateResponse 的 `encrypted_content` 按同一形态解码(`create-response/sse-decoder.ts`)。
-      //   GPT / ergo 的推理都不作为 thinking 展示,由 stream/opaque-reasoning.ts 原样保留供回传。
+      // 原生 reasoning event,payload 两支:
+      //   - { "text", "signature"? }:Claude 明文推理,对应 Anthropic 的 thinking_delta / signature_delta;
+      //     GPT / ergo 同形,但文本只是占位 `...`,推理在签名密文里。
+      //   - { "redactedContent" }:与请求侧 `ReasoningContent` 同形;CreateResponse 的 `encrypted_content`
+      //     按同一形态解码(`create-response/sse-decoder.ts`)。
+      //   GPT / ergo 推理不作 thinking 展示,由 stream/opaque-reasoning.ts 原样保留供回传。
       const payload = eventPayload(frame);
       return {
         kind: 'ReasoningContent',
@@ -143,11 +138,10 @@ function parseEvent(frame: Frame): Event {
       };
     }
     case 'Metadata': {
-      // 上游生成**正常收尾**的标记帧。2026-09 对 352 条真实响应(Claude + GPT-5.6,
-      // 流式/工具/纯文本)的帧审计:351 条全部以 metadataEvent → contextUsageEvent →
-      // meteringEvent 收尾,唯一缺它的那条是 reasoning 中途干净 EOF。故消费方只取
-      // 「出现过」这一事实来判「说完了 / 说到一半断了」;`stopReason` 本身不可信——
-      // 带工具调用的响应里它同样报 END_TURN(124/325),终态仍由网关自行推断。
+      // 上游**正常收尾**的标记帧。352 条真实响应(Claude + GPT,流式 / 工具 / 纯文本)的帧审计:
+      // 351 条以 metadataEvent → contextUsageEvent → meteringEvent 收尾,唯一缺它的是 reasoning
+      // 中途干净 EOF。消费方只取「出现过」判「说完了 / 说到一半断了」;`stopReason` 不可信:
+      // 带工具调用的响应里同样报 END_TURN(124/325),终态由网关自行推断。
       const payload = eventPayload(frame);
       return { kind: 'Metadata', stopReason: optionalString(payload, 'stopReason') };
     }
@@ -173,20 +167,16 @@ function parseException(frame: Frame): Event {
 }
 
 /**
- * Metering event payload (minus the `kind` discriminant).
- *
- * 已知字段有 unit / unitPlural / usage，但上游可能随时添加新字段（如
- * 计费层级、费率等），index signature 让新字段自动透传到下游响应中。
+ * Metering event payload (minus `kind`). 上游可能新增字段（计费层级、费率等），
+ * index signature 让它们透传到下游。
  */
 export interface KiroMeteringData {
   unit: string;
   unitPlural: string;
   usage: number;
-  /** 上游未显式声明的额外字段，自动透传 */
   [key: string]: unknown;
 }
 
-/** 统一事件类型（discriminated union） */
 export type Event =
   | { kind: 'AssistantResponse'; content: string }
   | { kind: 'ToolUse'; name: string; toolUseId: string; input: string; isComplete: boolean }

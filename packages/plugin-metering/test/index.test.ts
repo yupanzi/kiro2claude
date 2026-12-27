@@ -85,7 +85,7 @@ describe('plugin-metering wire injection', () => {
     expect(m).toBeDefined();
     expect(m.unit).toBe('credit');
     expect(m.unitPlural).toBe('credits');
-    // CRITICAL invariant: usage is THIS request's credits, never accumulated.
+    // Invariant: usage is this request's credits, never accumulated.
     expect(m.usage).toBe(3.5);
     expect(m.accumulated).toBe(3.5);
     expect(m.limit).toBe(10000);
@@ -122,7 +122,6 @@ describe('plugin-metering wire injection', () => {
     // Per-request usage stays the input credits, NOT the cumulative.
     expect(m1.usage).toBe(3.5);
     expect(m2.usage).toBe(2);
-    // Accumulated reflects the running total.
     expect(m1.accumulated).toBe(3.5);
     expect(m2.accumulated).toBe(5.5);
   });

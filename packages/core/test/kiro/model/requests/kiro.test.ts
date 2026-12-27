@@ -28,15 +28,8 @@ describe('KiroRequest', () => {
     expect(request.conversationState.currentMessage.userInputMessage.content).toBe('Test message');
   });
 
-  // Regression for the "history kind discriminator leak" bug.
-  //
-  // The Kiro wire format for `Message` is an **untagged union**:
-  // `{"userInputMessage": {...}}` or `{"assistantResponseMessage": {...}}`
-  // — no discriminator field. We represent it as a TS discriminated union
-  // keyed by `kind`, and a naive `JSON.stringify` would emit
-  // `{"kind":"user", ...}`, polluting the wire protocol.
-  // `toWireKiroRequest` must strip the `kind` field so the output
-  // exactly matches the untagged wire format.
+  // `Message` is an untagged union on the wire (`{"userInputMessage": ...}` or
+  // `{"assistantResponseMessage": ...}`); `toWireKiroRequest` must strip the TS-only `kind` tag.
   it('test_kiro_request_serialize_strips_message_discriminator', () => {
     const state = emptyConversationState('conv-123');
     state.currentMessage = {
@@ -62,14 +55,11 @@ describe('KiroRequest', () => {
       };
     };
 
-    // Must contain the untagged payload keys.
     expect(json).toContain('userInputMessage');
     expect(json).toContain('assistantResponseMessage');
-    // Must NOT contain the TS-only discriminator.
     expect(json).not.toContain('"kind":"user"');
     expect(json).not.toContain('"kind":"assistant"');
 
-    // Structural check: each history entry has exactly the variant payload keys.
     expect(parsed.conversationState.history).toHaveLength(2);
     expect(parsed.conversationState.history[0]).not.toHaveProperty('kind');
     expect(parsed.conversationState.history[0]).toHaveProperty('userInputMessage');
@@ -77,14 +67,8 @@ describe('KiroRequest', () => {
     expect(parsed.conversationState.history[1]).toHaveProperty('assistantResponseMessage');
   });
 
-  // Regression for empty-history handling.
-  //
-  // The Kiro wire format omits `history` entirely when it is empty — the
-  // backend has been observed to reject requests that carry both an empty
-  // `"history": []` and a populated `currentMessage`. The TS interface has
-  // `history: Message[]` as non-optional, so without a custom replacer,
-  // `JSON.stringify` would always emit `"history": []`. `toWireKiroRequest`
-  // strips empty history arrays to keep the wire format strict.
+  // Upstream rejects an empty `"history": []` next to a populated `currentMessage`.
+  // `history` is non-optional in TS, so `toWireKiroRequest` strips empty arrays.
   it('test_kiro_request_serialize_omits_empty_history', () => {
     const state = emptyConversationState('conv-empty');
     state.currentMessage = {
@@ -102,8 +86,7 @@ describe('KiroRequest', () => {
     expect(parsed.conversationState).not.toHaveProperty('history');
   });
 
-  // Non-empty history must still serialize (negative control for the
-  // empty-history stripping above — guard against an over-eager replacer).
+  // Negative control: an over-eager replacer must not drop non-empty history.
   it('test_kiro_request_serialize_preserves_non_empty_history', () => {
     const state = emptyConversationState('conv-nonempty');
     state.currentMessage = {

@@ -68,12 +68,11 @@ class MeteringPlugin extends BasePlugin {
     ctx.registerHook.onUsageFinish((event) => {
       const credits = event.getMeta<number>('kiro.creditsUsed');
       if (credits == null) {
-        // `creditsUsed` 为空有两种成因,后果天差地别:
-        //   - 真·空流(零内容)→ 本就没有 credit,静默跳过是对的;
-        //   - 有内容但 Metering 帧没到 → 上游**已扣费**,这里跳过 = 累计用量
-        //     系统性偏低,且没有任何痕迹。host 侧用 `kiro.meteringMissing` 把
-        //     两者区分开,这里只对后者出声(为何不估算一个 credit 顶上,见 host 侧
-        //     `isMeteringLost` 头注释)。
+        // `creditsUsed` 为空有两种成因:
+        //   - 真·空流(零内容)→ 本就没有 credit,静默跳过;
+        //   - 有内容但 Metering 帧没到 → 上游**已扣费**,跳过 = 累计用量系统性偏低且无痕迹。
+        // host 用 `kiro.meteringMissing` 区分两者,这里只对后者出声(为何不估算顶上,见 host 侧
+        // `isMeteringLost` 头注释)。
         if (event.getMeta<boolean>('kiro.meteringMissing')) {
           ctx.logger.warn(
             { output_tokens: event.getMeta<number>('kiro.outputTokens') },
@@ -87,9 +86,8 @@ class MeteringPlugin extends BasePlugin {
       // `usage.kiro_metering` is the per-request credit readout:
       //   {unit, usage}        — THIS request's credit count (the core contract)
       //   {accumulated, limit} — running total vs plan quota
-      // Explicit fields come AFTER `...result` so the per-request `usage`
-      // (≠ the cumulative `accumulated`) invariant survives future result
-      // shape changes.
+      // Explicit fields come AFTER `...result` so per-request `usage` (≠ cumulative
+      // `accumulated`) survives future result shape changes.
       event.addExtension('kiro_metering', {
         ...result,
         unit: 'credit',

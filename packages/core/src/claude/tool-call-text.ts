@@ -3,63 +3,49 @@
  *
  * ## 为什么存在
  *
- * Claude 的工具调用在 wire 层本质是「带特殊标记的文本」：模型生成
- * `<function_calls>` / `<invoke>` / `<parameter>` 标记流，由上游服务层
- * (Kiro / CodeWhisperer) 解析成结构化 toolUseEvent。上游解析偶发失败时，
- * 这段标记会以**纯文本**形态从 assistantResponseEvent 泄漏下来——下游
- * (Claude Code) 看到的是一段 `<invoke name="Edit">...` 文本，工具调用
- * 等于丢失。更糟的是：泄漏文本留在会话历史里会被模型当作正确示范模仿，
- * 之后同一会话内**确定性复发**（自我污染循环）。
+ * 模型的工具调用在 wire 层是 `<function_calls>` / `<invoke>` / `<parameter>` 标记文本，
+ * 由上游服务层解析成结构化 toolUseEvent。解析偶发失败时，标记以**纯文本**从
+ * assistantResponseEvent 泄漏，下游看到一段 `<invoke name="Edit">...` 文本，工具调用
+ * 丢失；泄漏文本留在历史里还会被模型当作示范模仿，同一会话**确定性复发**。
  *
- * 本模块被三处使用：
- *  - 流式响应（stream.ts）：`ToolCallTextDetector` 增量扫描文本通道，
- *    检出泄漏块并**就地解析回真正的 tool_use**（救援），下游行为与上游
- *    解析成功时一致；
- *  - 非流式响应（non-stream-handler.ts）：`extractToolCallsFromCompleteText`
- *    对聚合后的完整文本做同样的救援；
- *  - 请求侧（converter.ts）：`ToolCallTextStripper` 把历史 assistant
- *    文本里的泄漏块剥掉（去污染），阻断模仿循环，让已污染的会话自愈。
+ * 三处使用：
+ *  - 流式（stream.ts）：`ToolCallTextDetector` 增量扫描文本通道，把泄漏块**就地解析回
+ *    tool_use**（救援），下游行为与上游解析成功时一致；
+ *  - 非流式（non-stream-handler.ts）：`extractToolCallsFromCompleteText` 对完整文本做同样的救援；
+ *  - 请求侧（converter.ts）：`ToolCallTextStripper` 剥掉历史 assistant 文本里的泄漏块（去污染），
+ *    阻断模仿循环。
  *
  * ## 误报防护
  *
- * 把普通文本误判成工具调用的代价 = 幻影工具执行，必须极低概率。四重门：
- *  1. 触发标记必须出现在**行首**（该行此前至多 3 个空格；4+ 空格/tab 缩进
- *     按 CommonMark 是缩进代码块）——真实泄漏总在行首，prose 里引用这些
- *     标记几乎总在句中、缩进示例或代码围栏里；
- *  2. **代码围栏外**——``` / ~~~ 围栏内的示例永不触发。围栏判定跟随
- *     CommonMark 的关键规则（每条都对应一个实测过的误报/漏报路径）：
- *     闭围栏长度必须 ≥ 开围栏（```` 围栏内的裸 ``` 是内容行）、行尾 \r
- *     剥掉再判（CRLF 历史）、列表项同行围栏（`- ``` `）也开围栏、
- *     backtick 围栏的 info string 含反引号时是普通段落不开围栏；
- *  3. 工具名必须在本次请求注册的工具表里（含 63 字符缩短名，见
- *     converter/tool-name-map.ts）；
- *  4. 语法必须完整解析（invoke 开标签 → parameter 序列 → 闭标签），
- *     任何偏差都原样透传文本。
+ * 误判普通文本 = 幻影工具执行，必须极低概率。四重门：
+ *  1. 触发标记必须在**行首**（该行此前至多 3 个空格；4+ 空格 / tab 缩进按 CommonMark 是
+ *     缩进代码块）——真实泄漏总在行首，prose 里引用标记几乎总在句中、缩进示例或围栏里；
+ *  2. **代码围栏外**——``` / ~~~ 围栏内的示例永不触发。围栏判定跟随 CommonMark：闭围栏
+ *     长度 ≥ 开围栏（```` 围栏内的裸 ``` 是内容行）、行尾 \r 剥掉再判、列表项同行围栏
+ *     （`- ``` `）也开围栏、backtick 围栏的 info string 含反引号时是普通段落不开围栏；
+ *  3. 工具名必须在本次请求注册的工具表里（含 63 字符缩短名，见 converter/tool-name-map.ts）；
+ *  4. 语法必须完整解析（invoke 开标签 → parameter 序列 → 闭标签），任何偏差都原样透传。
  *
- * 可见文本里的 `<thinking>` 只是文本(网关不解析这个标签),里面的调用同样按这四道门判定、
- * 不豁免。模型真正的推理走原生 reasoning 帧,那条通道从不进检测器。
+ * 可见文本里的 `<thinking>` 只是文本(网关不解析这个标签),里面的调用同样过这四道门、不豁免。
+ * 模型真正的推理走原生 reasoning 帧,那条通道从不进检测器。
  *
  * ## 永不丢弃（信息完整性 > 去污染强度）
  *
- * 结构不完整的悬空候选块（流尾截断、永不闭合的前缀）**一律按文本原样吐回**，
- * 绝不丢弃：结构不完整意味着无法证明它是泄漏块，而 capture 可能已经吞进了
- * 恰好跟在「像块开头的前缀」之后的真实内容——丢弃 = 静默数据丢失（对抗评审
- * 实测：悬空前缀后的全部散文会被一路吞到消息末尾）。宁可让下游看到一段
- * 泄漏残片（与无此功能时的基线一致），也不能让用户信息不完整。
+ * 结构不完整的悬空候选块（流尾截断、永不闭合的前缀）**一律按文本原样吐回**：无法证明它是
+ * 泄漏块，而 capture 可能已吞进跟在「像块开头的前缀」之后的真实内容，丢弃 = 静默数据丢失。
+ * 宁可让下游看到泄漏残片（同无此功能时的基线），也不能让用户信息不完整。
  *
  * ## 解析预算熔断（session 级隔离）
  *
- * capture 每次 feed 从头重解析，病态输入（大量假闭合字面量 + 小帧）会让
- * 累计成本呈二次方（对抗评审实测 103KB 恶意内容 / 64B 帧 → 27 秒同步阻塞）。
- * 每个检测器实例带累计解析耗时预算，超限后**本次响应**的救援退化为纯透传
- * （不丢内容，打 warn 日志）——单个会话的毒内容最多烧掉自己的预算，不能
- * 阻塞事件循环拖累其它会话。
+ * capture 每次 feed 从头重解析，病态输入（大量假闭合字面量 + 小帧）累计成本呈二次方
+ * （103KB 恶意内容 / 64B 帧可同步阻塞 27 秒）。每个检测器实例带累计解析耗时预算，超限后
+ * **本次响应**的救援退化为纯透传（不丢内容，打 warn）——单个会话的毒内容最多烧掉自己的
+ * 预算，不能阻塞事件循环拖累其它会话。
  *
  * ## 命名空间变体
  *
- * 泄漏标记有裸标签和带 `antml:` 命名空间前缀两种形态。前缀变体在本文件里
- * **全部动态拼接**（见 `NS`）——源文件绝不包含字面的前缀标记序列，避免这段
- * 代码本身经模型/上游解析器传输时被误识别为真实工具调用。
+ * 泄漏标记有裸标签和带 `antml:` 命名空间前缀两种形态。前缀变体**全部动态拼接**（见 `NS`）
+ * ——源文件不含字面的前缀标记序列，避免这段代码经模型 / 上游解析器传输时被误识别为真实工具调用。
  */
 
 import { getLogger } from '../shared/logger.js';
@@ -80,7 +66,7 @@ const INVOKE_CLOSE_TPLS = ['</invoke>', `</${NS}:invoke>`] as const;
 const PARAM_OPEN_TPLS = ['<parameter name="', `<${NS}:parameter name="`] as const;
 const PARAM_CLOSE_TPLS = ['</parameter>', `</${NS}:parameter>`] as const;
 
-/** 触发候选模板:行首的 wrapper 开标签或 invoke 开标签。模块级合并一次,避免每次 classifyTrigger 重建数组。 */
+/** 触发候选模板:行首的 wrapper 开标签或 invoke 开标签。 */
 const TRIGGER_OPEN_TPLS = [...WRAPPER_OPEN_TPLS, ...INVOKE_OPEN_TPLS];
 
 /** 工具名/参数名的长度上限（防病态输入把 partial 状态卡死） */
@@ -96,9 +82,8 @@ const MAX_CAPTURE_LEN = 512 * 1024;
 const MAX_LINE_TRACK_LEN = 512;
 
 /**
- * 单个检测器实例的累计解析 CPU 预算（毫秒）。合法泄漏块（哪怕 512KB 大参数
- * 按小帧流入）的累计解析在几十毫秒量级；只有「大量假闭合字面量 + 小帧重解析」
- * 的病态输入才会逼近预算。超限后退化为纯透传（见文件头「解析预算熔断」）。
+ * 单个检测器实例的累计解析 CPU 预算（毫秒）。合法泄漏块（哪怕 512KB 参数按小帧流入）
+ * 在几十毫秒量级，只有病态输入才会逼近。超限后退化为纯透传（见文件头「解析预算熔断」）。
  */
 const DEFAULT_PARSE_BUDGET_MS = 250;
 
@@ -282,12 +267,10 @@ function isWs(ch: string): boolean {
 /**
  * 从 `from` 开始找参数值的真实闭合位置。
  *
- * 值是自由文本（可含换行、XML 片段），所以不能取第一个闭合模板了事：一个
- * 闭合只有在其后（跳过任意空白，与 invoke 之间的空白容忍度**对称**——模型
- * 格式化时参数间可能有空行/缩进）紧跟下一个 parameter 开标签或 invoke 闭标签
- * 时才算数，否则视为值内容继续向后找。这个 lookahead 规则天然处理了「值里
- * 恰好包含闭合模板字面量」的常见形态；值里恰好包含「闭合 + 紧跟合法开标签」
- * 完整序列的仍会误切——这是文本标记格式的固有歧义，上游自己的解析器同样无解。
+ * 值是自由文本（可含换行、XML 片段），所以一个闭合只有在其后（跳过任意空白，与 invoke
+ * 之间的空白容忍度对称）紧跟下一个 parameter 开标签或 invoke 闭标签时才算数，否则视为
+ * 值内容继续向后找。值里恰好包含「闭合 + 合法开标签」完整序列的仍会误切——文本标记格式
+ * 的固有歧义，上游解析器同样无解。
  */
 function findParamClose(
   buf: string,
@@ -491,9 +474,8 @@ export class ToolCallTextDetector {
    */
   flush(): DetectorItem[] {
     const items: DetectorItem[] = [];
-    // scanCapture(eof) 的 fail/done 分支可能吐回 leftover，其中又可能有新
-    // trigger 再次进入 capture。每轮至少消费一个字符，循环必然终止；guard
-    // 只是防御性护栏。
+    // scanCapture(eof) 吐回的 leftover 可能再次进入 capture。每轮至少消费一个字符，
+    // 循环必然终止；guard 只是防御性护栏。
     let guard = 0;
     while (this.mode === 'capture' && guard++ < 100_000) {
       const leftover = this.scanCapture(items, true);
@@ -509,9 +491,8 @@ export class ToolCallTextDetector {
   // --------------------------------------------------------------------------
 
   /**
-   * 迭代驱动器（绝不递归——泄漏形态由模型输出决定，假触发可能成百上千个，
-   * 递归会在病态输入下爆栈）。scanIdle / scanCapture 返回「还需要重新处理
-   * 的 leftover 文本」，由本循环继续驱动；每轮至少消费一个字符。
+   * 迭代驱动器（绝不递归：假触发可能成百上千个，递归会在病态输入下爆栈）。scanIdle /
+   * scanCapture 返回需要重新处理的 leftover 文本，由本循环继续驱动；每轮至少消费一个字符。
    */
   private consume(text: string, items: DetectorItem[]): void {
     let queue: string | undefined = text;
@@ -569,9 +550,8 @@ export class ToolCallTextDetector {
   }
 
   /**
-   * '<' 出现在当前位置是否具备触发资格：行到目前为止只有 0-3 个空格。
-   * 4+ 空格或含 tab 的行首缩进按 CommonMark 是缩进代码块——那里的示例
-   * 绝不能触发（否则文档里缩进书写的示例块会变成幻影工具调用）。
+   * '<' 出现在当前位置是否具备触发资格：行到目前为止只有 0-3 个空格。4+ 空格或含 tab
+   * 的缩进按 CommonMark 是缩进代码块，那里的示例绝不能触发。
    */
   private isTriggerablePosition(): boolean {
     return this.lineBuf.length <= 3 && /^ *$/.test(this.lineBuf);
@@ -580,19 +560,15 @@ export class ToolCallTextDetector {
   /**
    * 跟踪当前行前缀与代码围栏开合（只对**透传**文本调用）。
    *
-   * 围栏语义按 CommonMark 收紧过（每条都对应对抗评审实测过的误报/漏报路径）：
-   *  - ``` 与 ~~~ 都是合法围栏字符,且开/闭必须同字符（``` 不关 ~~~）；
-   *  - 闭围栏长度必须 ≥ 开围栏——```` 围栏内的裸 ``` 是内容行，不闭合
-   *    （否则嵌套围栏演示里的示例块会被误救援/误剥）；
-   *  - 行尾 \r 剥掉再判——CRLF 历史里 "```\r" 也是围栏行（trackLineState
-   *    只在 \n 处结算，\r 会留在 lineBuf 尾部）；
-   *  - 列表项同行围栏（`- ``` ` / `1. ``` `）开围栏——CommonMark 容器块语义
-   *    的最小子集，挡住「列表围栏内 2-3 空格缩进示例」的触发路径；闭围栏
-   *    不接受列表前缀（围栏内的 "- ```" 是内容行）；
-   *  - backtick 围栏的 info string 不得含反引号（CommonMark 4.5）——那是
-   *    含内联代码的普通段落，误开围栏会把其后的真实泄漏漏救；~~~ 无此限制；
-   *  - 开围栏行允许 info string（如 ```js）；闭围栏行除围栏字符和空白外
-   *    不得有其它内容——围栏内的 "``` trailing" 是内容行，不翻转状态。
+   * 围栏语义按 CommonMark 收紧：
+   *  - ``` 与 ~~~ 都是合法围栏字符,开/闭必须同字符（``` 不关 ~~~）；
+   *  - 闭围栏长度必须 ≥ 开围栏：```` 围栏内的裸 ``` 是内容行，不闭合；
+   *  - 行尾 \r 剥掉再判：CRLF 历史里 "```\r" 也是围栏行（\r 会留在 lineBuf 尾部）；
+   *  - 列表项同行围栏（`- ``` ` / `1. ``` `）开围栏，挡住列表围栏内 2-3 空格缩进示例的
+   *    触发路径；闭围栏不接受列表前缀（围栏内的 "- ```" 是内容行）；
+   *  - backtick 围栏的 info string 不得含反引号（CommonMark 4.5）：那是含内联代码的普通
+   *    段落，误开围栏会漏救其后的真实泄漏；~~~ 无此限制；
+   *  - 开围栏行允许 info string（如 ```js）；闭围栏行除围栏字符和空白外不得有其它内容。
    */
   private trackLineState(s: string, from: number, to: number): void {
     for (let j = from; j < to; j++) {
@@ -654,8 +630,8 @@ export class ToolCallTextDetector {
     const scan = parseCapturedBlock(this.capture, (n) => this.registry.paramTypes.has(n));
     this.parseElapsedMs += Date.now() - parseStart;
     if (!this.disabled && this.parseElapsedMs > this.parseBudgetMs) {
-      // 熔断：不再触发新 capture。本次扫描已定型的结果照常交付（done 的
-      // 救援调用是有效的），只有仍未定型的 need-more 缓冲立即按文本放弃。
+      // 熔断：不再触发新 capture。本次已定型的结果照常交付，只有仍未定型的 need-more
+      // 缓冲立即按文本放弃。
       this.disabled = true;
       getLogger().warn({
         msg: 'tool-call text rescue parse budget exceeded, degrading to passthrough',
@@ -690,10 +666,8 @@ export class ToolCallTextDetector {
       return rest || undefined;
     }
 
-    // need-more + eofFlush：吐出已完整的 invoke，结构悬空的尾巴按文本原样
-    // 吐回——**绝不丢弃**（capture 可能吞了跟在假前缀后的真实内容，见文件头
-    // 「永不丢弃」）。吐回时**不**重新扫描：它仍是合法的块前缀，再扫会立刻
-    // 重新进 capture 死循环。
+    // need-more + eofFlush：吐出已完整的 invoke，悬空的尾巴按文本原样吐回、**绝不丢弃**
+    // （见文件头「永不丢弃」）。吐回时**不**重新扫描：它仍是合法的块前缀，再扫会死循环。
     this.emitRescuedCalls(scan.calls, items);
     const dangling = this.capture.slice(scan.consumed);
     this.capture = '';
@@ -713,9 +687,8 @@ export class ToolCallTextDetector {
   }
 
   /**
-   * capture 判定为「不是泄漏块」后原样吐回：先发射首字符（并跟踪其行状态），
-   * 返回剩余部分给驱动器重新走 idle 扫描——保证不会在同一位置重复触发，
-   * 同时剩余文本里的围栏状态和后续 trigger 仍被正确处理。
+   * capture 判定为「不是泄漏块」后原样吐回：先发射首字符（并跟踪其行状态），剩余部分交给
+   * 驱动器重新走 idle 扫描——不会在同一位置重复触发，后续围栏与 trigger 仍被正确处理。
    */
   private abandonCaptureAsText(items: DetectorItem[]): string | undefined {
     const text = this.capture;
@@ -765,12 +738,10 @@ export function extractToolCallsFromCompleteText(
 /**
  * 跨多个 text 块共享围栏/行首状态的剥离器。
  *
- * 单条 assistant 消息的 content 可以是多个 text 块（中间可能夹 tool_use），
- * 下游把它们拼成一段连续文本——代码围栏完全可能开在块 1、闭在块 2。每块
- * 独立 new 检测器会丢围栏状态，导致「围栏内的示例」在第二个块里被误剥
- * （对抗评审实测路径）。本类让同一消息的所有 text 块共享一个检测器：
- * 每块结束时就地 flush 结算（候选块**不跨** text 块边界——块与块之间可能
- * 隔着 tool_use 等其它时间点的内容），只有围栏/行首状态延续。
+ * 单条 assistant 消息可以有多个 text 块（中间可能夹 tool_use），代码围栏可能开在块 1、
+ * 闭在块 2；每块独立建检测器会丢围栏状态，误剥第二块里围栏内的示例。本类让同一消息的
+ * 所有 text 块共享一个检测器：每块结束时就地 flush（候选块**不跨** text 块边界），只有
+ * 围栏 / 行首状态延续。
  */
 export class ToolCallTextStripper {
   private readonly detector: ToolCallTextDetector;

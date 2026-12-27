@@ -29,13 +29,12 @@ export interface ModelsResponse {
 export interface Thinking {
   type: 'adaptive' | 'disabled';
   /**
-   * Anthropic `thinking.display`(Claude Code 2.1.278 起发 `omitted`):`omitted` = 不回
-   * 思考文本、只回可回传的签名。上游 Kiro 的模型 schema 有同名同值字段,原样透传。
+   * Anthropic `thinking.display`:`omitted` = 不回思考文本、只回可回传的签名。上游 Kiro 的模型
+   * schema 有同名同值字段,原样透传。
    */
   display?: 'summarized' | 'omitted';
 }
 
-/** OutputConfig configuration */
 export interface OutputConfig {
   effort: string;
 }
@@ -45,7 +44,6 @@ export interface Metadata {
   user_id?: string;
 }
 
-/** Messages request body */
 export interface MessagesRequest {
   model: string;
   max_tokens: number;
@@ -103,31 +101,26 @@ export function normalizeThinking(raw: unknown): Thinking | undefined {
   return out;
 }
 
-/** Message */
 export interface Message {
   role: string;
   /** Can be string or ContentBlock[] */
   content: unknown;
 }
 
-/** System message */
 export interface SystemMessage {
   text: string;
 }
 
 /**
- * Tool definition
- *
- * Supports several formats:
+ * Tool definition. Formats:
  * 1. Normal tool: { name, description, input_schema }
  * 2. WebSearch tool: { type: "web_search_20250305", name: "web_search", max_uses: 8 }
- * 3. Tool-search marker (beta 20251119): { type: "tool_search_tool_regex_20251119", name }
- *    — synthetic, no input_schema; dropped in convertTools (Kiro has no tool-search).
+ * 3. Tool-search marker: { type: "tool_search_tool_regex_20251119", name }
+ *    — synthetic, no input_schema; dropped in convertTools.
  */
 export interface Tool {
   /** Tool type, e.g. "web_search_20250305" or "tool_search_tool_regex_20251119" */
   type?: string;
-  /** Tool name */
   name: string;
   /** Tool description (absent for WebSearch / tool-search marker tools) */
   description?: string;
@@ -135,15 +128,10 @@ export interface Tool {
   input_schema?: Record<string, unknown>;
   /** Max uses (WebSearch only) */
   max_uses?: number;
-  /**
-   * Tool-search beta: when true the client expects this tool to be loaded lazily
-   * via server-side search. Kiro has no tool-search, so we ignore this flag and
-   * forward the tool with its full schema (no deferral).
-   */
+  /** Tool-search beta lazy loading. Ignored: the tool is forwarded with its full schema. */
   defer_loading?: boolean;
 }
 
-/** Content block */
 export interface ContentBlock {
   type: string;
   text?: string;
@@ -161,7 +149,6 @@ export interface ContentBlock {
   source?: ImageSource;
 }
 
-/** Image data source */
 export interface ImageSource {
   type: string;
   media_type: string;
@@ -170,7 +157,6 @@ export interface ImageSource {
 
 // === Count Tokens endpoint types ===
 
-/** Token count request */
 export interface CountTokensRequest {
   model: string;
   messages: Message[];
@@ -178,7 +164,6 @@ export interface CountTokensRequest {
   tools?: Tool[];
 }
 
-/** Token count response */
 export interface CountTokensResponse {
   input_tokens: number;
 }

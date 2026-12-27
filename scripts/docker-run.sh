@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# docker-run.sh —— 一键启动 kiro2claude Docker 容器，帮你记住上次的参数。
+# docker-run.sh —— 一键启动 kiro2claude Docker 容器，默认参数可存进 .env.docker。
 #
-# 三种用法（由简到繁）：
+# 三种用法：
 #
 # 用法 1：在 .env.docker 里写一次默认值，之后零参数启动
 # ------------------------------------------------------------
@@ -14,7 +14,7 @@
 #   EOF
 #   ./scripts/docker-run.sh
 #
-# （.env.docker 被 .gitignore 的 `.env.*` 规则自动忽略，不会进 git。）
+# （.env.docker 被 .gitignore 的 `.env.*` 规则忽略。）
 #
 # 用法 2：命令行覆盖单个参数
 # ------------------------------------------------------------
@@ -30,8 +30,7 @@
 # 支持的选项（都可省略走默认值）：
 #
 #   --api-key KEY      下游 Claude 客户端鉴权 key（必需，也可 env KIRO2CLAUDE_API_KEY）
-#   --start-url URL    IdC start URL；留空则跳过 bootstrap login
-#                      （适合你已经有认证好的 kiro-home 卷的场景）
+#   --start-url URL    IdC start URL；留空则跳过 bootstrap login（卷里已有认证时）
 #   --region REGION    IdC region，默认 us-east-1
 #   --port PORT        宿主端口（映射到容器 8080），默认 8080
 #   --name NAME        容器名，默认 kiro2claude
@@ -43,8 +42,8 @@
 #   --recreate         同名容器存在时先删再建（默认：已存在就报错退出）
 #   -h, --help         显示本帮助
 #
-# 第一次启动时：浏览器打开日志里的 `Open this URL: ...` 链接完成 IdC 认证。
-# 之后重启（只要 --volume 对应的卷还在）就完全跳过认证，15 秒内起服务。
+# 首次启动：浏览器打开日志里的 `Open this URL: ...` 链接完成 IdC 认证。
+# 之后重启（--volume 对应的卷还在）跳过认证。
 
 set -euo pipefail
 
@@ -65,8 +64,8 @@ REBUILD=0
 FOLLOW_LOGS=0
 RECREATE=0
 
-# 如果项目根有 .env.docker，source 进来作为额外默认值。
-# 约定的变量名（不带 KIRO2CLAUDE_ 前缀，避免和 Node 端的配置变量混淆）：
+# 项目根有 .env.docker 时 source 进来作为默认值。
+# 变量名不带 KIRO2CLAUDE_ 前缀，避免和 Node 端的配置变量混淆：
 #   API_KEY / START_URL / REGION / PORT / NAME / IMAGE / VOLUME
 if [[ -f "$PROJECT_ROOT/.env.docker" ]]; then
   # shellcheck disable=SC1091
@@ -98,7 +97,7 @@ while [[ $# -gt 0 ]]; do
     --logs)       FOLLOW_LOGS=1;    shift ;;
     --recreate)   RECREATE=1;       shift ;;
     -h|--help)
-      # 打印脚本头部的注释作为帮助文本（从第 2 行到第一个空注释行）
+      # 打印脚本头部注释（第 3 行到第一个空行）作为帮助
       sed -n '3,/^$/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;

@@ -32,21 +32,27 @@ type RequestOptions = https.RequestOptions & { headers: Record<string, string> }
 /**
  * axios 的 `transport`:发出前重排头。没有 `headerOrder`(内置快照,或 profile 没录头序)时返回 undefined =
  * axios 默认行为。自带 transport 时 axios 不跟随重定向,上游也不该有重定向。
+ *
+ * 抓包里没有 `Connection` 的操作(Rust 外壳发的 GetUsageLimits、OIDC 刷新)不发这个头:头里没给时 Node
+ * 会自己补 `Connection: keep-alive`,`removeHeader` 是唯一不让它补的办法(代价是这条连接用完即关,线上看不出)。
  */
 export function wireTransport(headerOrder: readonly string[] | undefined) {
   if (!headerOrder) return undefined;
+  const sendsConnection = headerOrder.some((name) => name.toLowerCase() === 'connection');
   return {
     request(options: RequestOptions, onResponse: (res: http.IncomingMessage) => void) {
       const { request } = options.protocol === 'http:' ? http : https;
-      return request(
+      const req = request(
         { ...options, headers: orderHeaders(options.headers, headerOrder) },
         onResponse,
       );
+      if (!sendsConnection) req.removeHeader('connection');
+      return req;
     },
   };
 }
 
-/** kiro-cli 3.11.1 KAS 内嵌 SDK 的 schema 成员顺序(只列网关会发的成员)。 */
+/** kiro-cli KAS 内嵌 SDK 的 schema 成员顺序(只列网关会发的成员)。 */
 export const WIRE_MEMBERS = {
   generateAssistantResponse: [
     'conversationState',
@@ -69,6 +75,8 @@ export const WIRE_MEMBERS = {
   toolSpecification: ['inputSchema', 'name', 'description'],
   invokeMcp: ['id', 'method', 'profileArn', 'jsonrpc', 'params'],
   getFeatureConfiguration: ['origin', 'version', 'profileArn'],
+  /** OIDC 刷新(Rust SDK,按成员名字母序) */
+  createToken: ['clientId', 'clientSecret', 'grantType', 'refreshToken'],
 } as const;
 
 /** 浅拷贝并按 `order` 排键;`order` 里没有的键排在最后。 */

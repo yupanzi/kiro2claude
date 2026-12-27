@@ -2,7 +2,6 @@
  * AWS Event Stream parse error definitions.
  */
 
-/** Discriminated union for parse errors */
 export type ParseError =
   | { type: 'Incomplete'; needed: number; available: number }
   | { type: 'PreludeCrcMismatch'; expected: number; actual: number }
@@ -17,7 +16,6 @@ export type ParseError =
   | { type: 'TooManyErrors'; count: number; lastError: string }
   | { type: 'BufferOverflow'; size: number; max: number };
 
-/** Custom error class wrapping a ParseError value */
 export class ParseException extends Error {
   public readonly parseError: ParseError;
 
@@ -28,7 +26,6 @@ export class ParseException extends Error {
   }
 }
 
-/** Format a ParseError into a human-readable string */
 export function formatParseError(e: ParseError): string {
   switch (e.type) {
     case 'Incomplete':

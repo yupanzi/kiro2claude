@@ -1,18 +1,15 @@
 /**
- * OpenAI-compatible HTTP routes. Mounted at `/openai/v1` (完整 usage) and
- * `/api/openai/v1` (去泄漏镜像) by the caller.
- *
- *   - `GET  /models`
- *   - `POST /chat/completions`
- *
- * 鉴权与 Claude 路由共用 `KIRO2CLAUDE_API_KEY`(`Authorization: Bearer` 或
- * `x-api-key`)。deps 复用 `ClaudeRoutesDeps`(与 Claude 完全同集)。
+ * OpenAI-compatible routes (`/openai/v1` 完整 usage,`/api/openai/v1` 去泄漏镜像):
+ * `GET /models`、`POST /chat/completions`、`POST /responses`、
+ * `POST /alpha/search`(Codex standalone web search,见 `openai/web-search.ts`)。
+ * 鉴权与 deps 同 Claude 路由。
  */
 
 import fastifyCors from '@fastify/cors';
 import type { FastifyInstance } from 'fastify';
 import { createPostChatCompletions, getOpenAiModels } from '../openai/handlers.js';
 import { createPostResponses } from '../openai/responses/handlers.js';
+import { createPostStandaloneSearch } from '../openai/web-search.js';
 import { createApiKeyAuthHook } from '../shared/auth-hook.js';
 import { registerHttpCompression } from '../shared/http-compression.js';
 import type { ClaudeRoutesDeps } from './claude.js';
@@ -42,4 +39,6 @@ export async function registerOpenAiRoutes(
   fastify.post('/chat/completions', { bodyLimit: MAX_BODY_SIZE }, postChatCompletions);
   // Responses API(Codex CLI 走这条;wire_api=responses)。
   fastify.post('/responses', { bodyLimit: MAX_BODY_SIZE }, createPostResponses(deps));
+  // body 里带着本轮对话(可能有图),上限与对话端点相同。
+  fastify.post('/alpha/search', { bodyLimit: MAX_BODY_SIZE }, createPostStandaloneSearch(deps));
 }

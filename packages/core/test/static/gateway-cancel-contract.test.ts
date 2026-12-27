@@ -1,27 +1,19 @@
 /**
  * Static guard: every gateway-initiated upstream cancel marks itself as such.
  *
- * ## Motivation
+ * Two paths kill a live upstream response on purpose: the post-disconnect drain
+ * grace timer (`upstreamData?.destroy?.()`) and the opt-in abort on client
+ * disconnect (`upstreamAbort.abort()`). Both leave a tool_use without
+ * `isComplete`, which the terminal path reports as `upstream truncated tool_use`
+ * — the first triage step for a bad tool argument
+ * (PITFALLS「客户端报 InputValidationError 怎么查」). Unmarked, every disconnect
+ * blames the upstream for a wound we inflicted.
  *
- * Two code paths kill a live upstream response on purpose: the post-disconnect
- * drain grace timer (`upstreamData?.destroy?.()`) and the opt-in abort on client
- * disconnect (`upstreamAbort.abort()`). Both leave a tool_use frozen mid-transfer
- * with no `isComplete` — the exact shape the terminal path reports as
- * `upstream truncated tool_use`, which ops reads as the first triage step for
- * "client reports a bad tool argument" (PITFALLS「客户端报 InputValidationError 怎么查」). Unmarked, every
- * disconnect files a false report against the upstream for a wound we inflicted.
- *
- * `ctx.gatewayTruncatedUpstream` is that mark, and it is set **next to** each
- * cancel because only the caller knows who pulled the trigger. That is precisely
- * the shape this repo has already been bitten by: `sse-backpressure-contract`
- * documents how the drain-grace error-level exemption landed on the claude side
- * while the OpenAI `catch` had no exemption branch at all — the two transports
- * are deliberate copies, so a fix applied to one silently misses the other.
- *
- * So this guard is positional, not existential: it does not ask "is the flag
- * mentioned somewhere", it asks "does *each* cancel site have it nearby". A new
- * cancel path (e.g. an abort branch added to the OpenAI transport, which today
- * only has the grace timer) fails the test until it is attributed.
+ * `ctx.gatewayTruncatedUpstream` is set next to each cancel, since only the
+ * caller knows who pulled the trigger. The two transports are deliberate copies
+ * and a fix to one silently misses the other (see `sse-backpressure-contract`),
+ * so the check is positional: *each* cancel site needs the mark nearby, and a
+ * new cancel path fails until it is attributed.
  */
 
 import fs from 'node:fs';
@@ -76,8 +68,7 @@ describe('static guard: gateway-initiated cancels are attributed', () => {
         ).toBe(true);
       }
     }
-    // Both known sites must still be found; a rename that hides them from the
-    // scanner would otherwise turn this whole guard into a no-op.
+    // A rename that hides the known sites would make this guard a no-op.
     expect(total, 'cancel sites should be discoverable in both transports').toBeGreaterThanOrEqual(
       3,
     );

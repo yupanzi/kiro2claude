@@ -202,7 +202,7 @@ describe('extractToolCallsFromCompleteText', () => {
 
   it('4+ 反引号围栏内的裸 ``` 行不闭合围栏（CommonMark 闭围栏长度必须 ≥ 开围栏）', () => {
     // 模型引用「本身含 ``` 代码块的 markdown」的标准写法就是 ```` 外层围栏——
-    // 修复前 ``` 内容行会误关外层围栏,其后的示例块被误救援/误剥
+    // 否则 ``` 内容行会误关外层围栏,其后的示例块被误救援/误剥
     const text = ['引用一份文档：', '````markdown', '```', LEAK_EDIT, '```', '````', '完。'].join(
       '\n',
     );
@@ -318,7 +318,7 @@ describe('extractToolCallsFromCompleteText', () => {
 
   it('悬空前缀之后的正常散文一并保留（capture 吞进的内容绝不静默丢失）', () => {
     // 完整 parameter 闭合后跟散文（而非下一个标签）→ lookahead 永不闭合,
-    // capture 一路吞到 EOF——修复前这里的散文会被 dropDangling 整段删除
+    // capture 一路吞到 EOF,这里的散文不能被 dropDangling 整段删除
     const text = [
       '解释一下泄漏长什么样。',
       '<invoke name="Edit">',
@@ -756,7 +756,7 @@ describe('converter 历史去污染', () => {
 
   it('两条连续 assistant 都被剥空时，合并后的 content 仍非空（不产出空 content 上送 Kiro）', () => {
     // 被污染会话可能连续多轮 assistant 都是纯泄漏块。去污染把每条剥成占位 ' '，
-    // mergeAssistantMessages 合并 2+ 条时 line 879 的 .trim() 会丢掉占位——若无
+    // mergeAssistantMessages 合并 2+ 条时的 .trim() 会丢掉占位——若无
     // 全空守卫会落到 [].join('\n\n') = '' 违反 Kiro 非空约束。
     const req: MessagesRequest = {
       model: 'claude-opus-5-5',

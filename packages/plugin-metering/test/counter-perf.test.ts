@@ -37,7 +37,7 @@ describe('performance', () => {
       `recordUsage: ${perCallUs.toFixed(2)} µs/call, ${opsPerSec.toLocaleString()} ops/sec`,
     );
 
-    // Assert: each call should be well under 100µs (typical HTTP request is ~ms)
+    // A typical HTTP request takes milliseconds, so 100µs per call is negligible
     expect(perCallUs).toBeLessThan(100);
   });
 
@@ -55,9 +55,7 @@ describe('performance', () => {
     const deltaKB = (after - before) / 1024;
     console.log(`memory delta after 10k calls: ${deltaKB.toFixed(0)} KB`);
 
-    // Counter itself stores only _accumulated (Decimal) + _limit (number).
-    // Each recordUsage creates temporaries that get GC'd.
-    // 10K calls should not accumulate >10MB of retained memory.
+    // Counter stores only _accumulated (Decimal) + _limit; per-call temporaries get GC'd.
     expect(deltaKB).toBeLessThan(10_000);
   });
 });

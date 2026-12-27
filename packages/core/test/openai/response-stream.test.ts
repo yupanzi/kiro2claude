@@ -33,7 +33,6 @@ describe('OpenAiChunkEncoder', () => {
     expect(c.object).toBe('chat.completion.chunk');
     expect(c.model).toBe('gpt-5.6-sol');
     expect(c.choices[0].delta).toEqual({ role: 'assistant', content: '' });
-    // 再次 message_start 不重复发 role
     expect(enc.push(ev('message_start', {}))).toHaveLength(0);
   });
 

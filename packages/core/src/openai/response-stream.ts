@@ -1,15 +1,12 @@
 /**
- * 流式响应编码器:把 StreamContext 产出的 Claude `SseEvent` 翻成 OpenAI
- * `chat.completion.chunk`(`data: {...}\n\n` 行)。
+ * 流式响应编码器:Claude `SseEvent` → OpenAI `chat.completion.chunk` 行。
  *
- * 有状态:整流共享 id/created/model;记录 role chunk 是否已发;维护
- * Claude content-block-index → OpenAI tool_calls index 的映射(Claude 的
- * block index 跨 text/thinking/tool_use 递增,OpenAI 的 tool index 只对工具
- * 递增,必须解耦,否则并发多工具 arguments 会错拼)。
+ * 有状态:整流共享 id/created/model;记 role chunk 是否已发;维护 Claude block index → OpenAI
+ * tool_calls index 映射(Claude 的 index 跨 text/thinking/tool_use 递增,OpenAI 只对工具递增,
+ * 不解耦则并发多工具的 arguments 错拼)。
  *
- * usage 语义:**不**取 message_delta 里的 Claude usage(它被 derived 插件
- * override 成缓存拆分语义,prompt_tokens 会失真);usage chunk 由 handler 用
- * StreamContext 原始 token 单独构造(见 openai/stream-handler.ts)。
+ * usage:**不**取 message_delta 里的 Claude usage(被 derived 插件覆写成缓存拆分语义,prompt_tokens
+ * 会失真);usage chunk 由 handler 用 StreamContext 原始 token 构造(见 openai/stream-handler.ts)。
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -149,10 +146,8 @@ export class OpenAiChunkEncoder {
       }
 
       case 'content_block_stop': {
-        // 空输入工具:上游对无参数 tool_use 不发 input_json_delta,累积的 arguments 会
-        // 停在 ""(非法 JSON,客户端 JSON.parse / Codex serde_json 解析报错)。块结束时
-        // 补一个 "{}" 增量,使累积成合法空对象——与非流式 reduceKiroResponse 的
-        // `if(!buffer) input={}` 归一对齐。非工具块不在 toolIndexMap,天然跳过。
+        // 空输入工具无 input_json_delta,arguments 停在 ""(非法 JSON,客户端解析报错):块结束时
+        // 补 "{}",与非流式 reduceKiroResponse 的空串 → `{}` 对齐。非工具块不在 toolIndexMap。
         const idx = ev.data.index as number;
         if (this.toolIndexMap.has(idx) && !this.toolArgsSeen.has(idx)) {
           out.push(
@@ -166,8 +161,7 @@ export class OpenAiChunkEncoder {
         break;
       }
 
-      // message_delta 之外的 message_stop / ping / error:不由编码器产 chunk
-      // (ping 与 error 由 handler 直接写,message_stop 后 handler 收口)。
+      // message_stop / ping / error 不产 chunk(由 handler 直接写或收口)。
       default:
         break;
     }

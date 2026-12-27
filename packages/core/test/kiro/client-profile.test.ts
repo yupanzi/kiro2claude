@@ -13,7 +13,7 @@ import {
 
 /**
  * client-profile 加载并缓存捕获脚本产出的 kiro-cli 请求画像,按上游操作各存一份静态头。测试覆盖:
- *   1. 默认(仓库 fixture)下的 3.x 形态,以及它与内置快照不漂移
+ *   1. 默认(仓库 fixture)下的形态,以及它与内置快照不漂移
  *   2. UA 模板占位的渲染
  *   3. `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向自定义 JSON;缺 `requests` 段的 profile 回退到内置快照
  *   4. optout 隐私约束与缓存语义
@@ -64,7 +64,7 @@ describe('getKiroClientProfile', () => {
     }
   }
 
-  it('returns the kiro-cli 3.x wire shape per operation', () => {
+  it('returns the kiro-cli wire shape per operation', () => {
     const profile = getKiroClientProfile();
     expect(profile.mode).toBe('kiro-cli');
     expect(profile.kiroCliVersion).toMatch(/^\d+\.\d+\.\d+$/);
@@ -72,7 +72,7 @@ describe('getKiroClientProfile', () => {
     // 交互会话的身份;非交互会话是 AI_EDITOR + 归因头 unrecognized
     expect(profile.kas.body).toEqual({
       origin: 'KIRO_CLI',
-      agentMode: 'vibe',
+      agentMode: 'default-v2',
       subagentAgentMode: 'general-task-execution',
       agentTaskType: 'vibe',
       chatTriggerType: 'MANUAL',

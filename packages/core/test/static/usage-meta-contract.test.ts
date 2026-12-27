@@ -1,21 +1,17 @@
 /**
  * 静态守卫:`kiro.*` meta 键的实现与它的**两份**文档必须一致。
  *
- * 这批键是插件的公开契约,却被抄在三处:实现在 `claude/stream.ts` 的
+ * 这批键是插件的公开契约,却抄在三处:实现在 `claude/stream.ts` 的
  * `buildKiroUsageFinishEvent`,文档在 `@kiro2claude/plugin-api` 的 `getMeta`
- * 头注释(插件作者写代码时看的)和 `docs/PLUGIN-DEVELOPMENT.md` 的表(插件作者
- * 上手时看的)。三份没有任何机制绑定,于是全都漂过:
+ * 头注释与 `docs/PLUGIN-DEVELOPMENT.md` 的表。三份没有机制绑定,两个方向都会漂:
  *
- *   - `kiro.cacheReadTokens` / `kiro.cacheCreationTokens` 在两份文档里躺了很久,
- *     实现**从未产出**过 —— 照着写的插件只会拿到 undefined,而 undefined 在这套
- *     契约里的含义是「本次不可用」,不是「永远不存在」,所以连报错都不会有;
- *   - 反向漂移同时存在:`kiro.upstreamRaw` 只写在 md 里、没写进 types.ts,
- *     新增的 `kiro.meteringMissing` 两边都没有,而内置 plugin 已经在读它。
+ *   - 文档列了、实现不产出:插件只拿到 undefined,契约里它意为「本次不可用」,
+ *     所以连报错都没有;
+ *   - 实现产出、文档没列:内置插件在读,第三方作者看不到。
  *
- * 计量键漏一个的代价是记账系统性偏低且无人察觉(见 `isMeteringLost`),所以这里
- * 用源码文本比对钉死三方。手法同 `freeform-tool-contract.test.ts` /
- * `log-capacity-reason.test.ts`:读源码而非跑代码,新增键时**必须**同步两份文档,
- * 否则红。
+ * 计量键漏一个 = 记账系统性偏低且无人察觉(见 `isMeteringLost`),所以用源码文本
+ * 比对钉死三方,手法同 `freeform-tool-contract.test.ts` / `log-capacity-reason.test.ts`。
+ * 新增键必须同步两份文档。
  */
 
 import { readFileSync } from 'node:fs';
@@ -34,9 +30,8 @@ const PLUGIN_DOC = readFileSync(join(REPO, 'docs/PLUGIN-DEVELOPMENT.md'), 'utf8'
 function implementedKeys(): string[] {
   const fn = STREAM_SRC.indexOf('export function buildKiroUsageFinishEvent');
   expect(fn).toBeGreaterThan(-1);
-  // 直接锚 `meta: {` 块,不靠「函数体结束」——签名里的 args 类型字面量本身就以
-  // `}): UsageFinishEventImpl {` 收尾,按 `\n}` 找会在 meta 块**之前**截断,
-  // 于是扫出空集、三方比对全绿而实际毫无约束(本守卫初版就踩了这个坑)。
+  // 锚 `meta: {` 块而非函数体结尾:签名的类型字面量以 `}): UsageFinishEventImpl {`
+  // 收尾,按 `\n}` 找会在 meta 块之前截断、扫出空集,三方比对全绿却毫无约束。
   const start = STREAM_SRC.indexOf('meta: {', fn);
   expect(start).toBeGreaterThan(fn);
   const end = STREAM_SRC.indexOf('\n    },', start);

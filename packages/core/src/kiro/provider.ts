@@ -1,20 +1,12 @@
 /**
- * Kiro API Provider
- *
- * 与 Kiro 上游 API 通信的核心组件，同时支持流式和非流式请求。
- * 网关本质是转发——上游 408/429/5xx 原样透传给下游（含 Retry-After 头），
- * 由下游用 HTTP 标准客户端机制处理退避。两处例外：
- *   1. 上游 401 且响应体指示 bearer token 失效时，网关用本地 SQLite 凭据做
- *      一次 token force-refresh 后重试一次（下游没有 refresh token，无法自己
- *      处理）——executor 仅有的两条重试之一(另一条是签名失效剥离重发,见
- *      `retry-executor.ts` 头注释)。
- *   2. 5xx 响应体点名容量不足时改判为 503 `overloaded_error`（不重试，只换
- *      标签；判据见 `provider-error.ts` 的 `matchModelCapacityReason`）。
+ * Kiro API Provider:与上游通信的核心组件,支持流式和非流式请求。错误与重试语义见
+ * `retry-executor.ts` 头注释(上游错误原样透传,只有两条一次性重试;5xx 点名容量不足改判 503,
+ * 判据见 `provider-error.ts` 的 `matchModelCapacityReason`)。
  * 所有请求的形态(路径 / 头 / UA / target)取自 kiro-cli client profile,每个操作一份抓包。
  *
  * ## 两条对话 API
  *
- * kiro-cli 3.x 的对话有两条上游 API,同账号走哪条由上游下发的功能开关决定(`feature-config.ts`):
+ * 对话有两条上游 API,同账号走哪条由上游下发的功能开关决定(`feature-config.ts`):
  *   - CreateResponse:`POST /v1/responses`,SSE 响应;
  *   - GenerateAssistantResponse(GAR):Smithy awsJson1_0,`POST /`,AWS Event Stream 响应。
  * converter 始终产出 GAR 形态的请求,走 CreateResponse 时在发送前转换;响应由
@@ -22,9 +14,9 @@
  *
  * ## 架构
  *
- * 上游调用状态机统一在 `retry-executor.ts`。这里只做三件事：
- *   1. 为三个公共方法（callApi / callApiStream / callMcp）各自构造一个
- *      `RetryableRequest`；按操作固定的部分在 `operation-request.ts`。
+ * 上游调用状态机在 `retry-executor.ts`。这里只做三件事:
+ *   1. 为 callApi / callApiStream / callMcp 各构造一个 `RetryableRequest`;按操作固定的部分在
+ *      `operation-request.ts`。
  *   2. 补随请求变化的头(会话模式、profileArn)。
  *   3. 把 profileArn 与会话模式写进请求体,或整个换成 CreateResponse 的形态。
  * 请求以对象传进来,每个 attempt 只序列化一次、不再解析回来(大请求的 JSON 来回是主要开销)。
@@ -37,7 +29,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getKiroClientProfile } from './client-profile.js';
 import { normalizeCreateResponseError } from './create-response/errors.js';
 import { toCreateResponseRequest } from './create-response/request.js';
-import { FeatureConfigService } from './feature-config.js';
+import { effectiveMainAgentMode, FeatureConfigService } from './feature-config.js';
 import type { KiroCredentials } from './model/credentials.js';
 import { credentialEffectiveApiRegion } from './model/credentials.js';
 import {
@@ -58,11 +50,10 @@ import type { SingleTokenManager } from './token-manager.js';
 import { orderMembers, WIRE_MEMBERS } from './wire-order.js';
 
 /**
- * 上游连接池参数 —— **唯一**构造点，与 `Config.upstreamMaxSockets` 同源。
+ * 上游连接池参数的**唯一**构造点,与 `Config.upstreamMaxSockets` 同源。
  *
- * `maxFreeSockets` 跟着 `maxSockets` 走、不写死一个更小的值：一个**更低**的 free
- * 上限是唯一会主动关掉已建好热连接的机制，高峰过后被关掉的连接下一波要重做 TLS
- * 握手。（也不能省略：Node 默认 256，`maxSockets` 超过它就会又变成隐式截断。）
+ * `maxFreeSockets` 跟着 `maxSockets` 走:更低的 free 上限会主动关掉已建好的热连接,高峰过后下一波
+ * 要重做 TLS 握手。也不能省略:Node 默认 256,`maxSockets` 超过它就成了隐式截断。
  */
 export function buildUpstreamAgentOptions(maxSockets: number): https.AgentOptions {
   return { keepAlive: true, maxSockets, maxFreeSockets: maxSockets };
@@ -71,9 +62,6 @@ export function buildUpstreamAgentOptions(maxSockets: number): https.AgentOption
 /** KAS 拉功能开关的超时。 */
 const FEATURE_CONFIG_TIMEOUT_MS = 5_000;
 
-/**
- * Kiro API Provider —— 与上游 Kiro / CodeWhisperer API 通信的核心组件。
- */
 export class KiroProvider {
   private tokenManager: SingleTokenManager;
   /** 共享 HTTP 客户端 */
@@ -108,9 +96,8 @@ export class KiroProvider {
   }
 
   /**
-   * 发送流式 API 请求（响应体是 AsyncIterable<Buffer>）。`signal` 用于客户端断连时
-   * 主动取消 in-flight 请求，让 Kiro 停止生成、停止计费（见
-   * `Config.abortUpstreamOnDisconnect`）。默认 undefined = 不可取消。
+   * 发送流式 API 请求(响应体是 AsyncIterable<Buffer>)。`signal` 用于客户端断连时取消 in-flight
+   * 请求,让 Kiro 停止生成、停止计费(见 `Config.abortUpstreamOnDisconnect`);undefined = 不可取消。
    */
   async callApiStream(request: KiroRequest, signal?: AbortSignal): Promise<AxiosResponse> {
     return this.executor.execute(await this.buildMainApiRequest(request, true, signal));
@@ -133,7 +120,7 @@ export class KiroProvider {
   ): Promise<RetryableRequest<WireKiroRequest>> {
     const { credentials } = await this.tokenManager.acquireContext();
     const routing = await this.features.resolve(credentials.profileArn);
-    const mainMode = routing.mainAgentMode ?? getKiroClientProfile().kas.body.agentMode;
+    const mainMode = effectiveMainAgentMode(routing);
     const operation = routing.createResponse ? 'createResponse' : 'generateAssistantResponse';
     const drain = isStream ? drainStreamBody : drainBufferBody;
     const common = {
@@ -143,9 +130,8 @@ export class KiroProvider {
       buildHost: (c: KiroCredentials) => this.buildHost(c),
       axiosConfig: {
         responseType: isStream ? ('stream' as const) : ('arraybuffer' as const),
-        // 客户端断连时主动取消 in-flight 请求（经 retry-executor 的 `...axiosConfig`
-        // 透传给 `client.post`）。`undefined` 被 axios 视为「无 signal」= 不可取消，
-        // 故直接透传无需条件包裹。省 credit，见 Config.abortUpstreamOnDisconnect。
+        // 经 retry-executor 的 `...axiosConfig` 透传给 `client.post`;`undefined` 被 axios
+        // 视为「无 signal」,无需条件包裹。
         signal,
       },
       stripReasoning: stripReasoningContent,

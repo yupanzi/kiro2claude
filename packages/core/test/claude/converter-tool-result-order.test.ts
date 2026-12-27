@@ -2,7 +2,7 @@
  * tool_result 顺序规范化(canonicalizeToolResultOrder)。
  *
  * 背景:Kiro ToolResult wire 没有图片通道,tool_result 里的图只能提升到消息级
- * `images[]`,归属全靠位置;真实上游实测两个模型都按 tool_use 顺序对应
+ * `images[]`,归属全靠位置;真实上游上两个模型都按 tool_use 顺序对应
  * `images[i]`,回执反序时图片张冠李戴。这里钉住:wire 上 toolResults 与 images
  * 都按 tool_use 顺序排列,且只有 tool_result 块会动。
  */

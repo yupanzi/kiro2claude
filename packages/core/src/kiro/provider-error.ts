@@ -1,17 +1,8 @@
 /**
- * Structured provider-side error.
- *
- * The provider decides **at the failure site** which category the error
- * belongs to and hands the consumer a tagged `ProviderError` that can be
- * dispatched via an exhaustive switch — rather than throwing a flat
- * `Error` whose message the consumer must `.includes(...)` to classify.
- *
- * ## Why discriminated union instead of subclasses
- *
- * TypeScript's structural typing makes switch-based dispatch both more
- * concise and more type-safe than `instanceof` checks. The `kind.kind`
- * field is a string literal union, so `tsc` catches missed cases at
- * compile time when a new variant is added.
+ * Structured provider-side error: classified **at the failure site** into a
+ * tagged `ProviderError` the consumer dispatches via an exhaustive switch,
+ * instead of `.includes(...)` on a flat message. A discriminated union (not
+ * subclasses) so `tsc` catches a missed case when a variant is added.
  *
  * ## Variants
  *
@@ -24,16 +15,11 @@
  *                        `reasoningContent` signature is missing / corrupted / from another
  *                        model); the executor strips reasoningContent and retries once.
  * - `unauthorized`     — 401/403, optionally flagged as bearer invalidation
- * - `rate_limited`     — 429 specifically; carries optional retryAfterSeconds
- *                        from upstream Retry-After header. Distinguished from
- *                        `transient` so the downstream HTTP status is preserved.
- * - `overloaded`       — 5xx whose body *names* model-capacity shortage. Split
- *                        out of `transient` because the upstream failure state
- *                        is **known**, not unknown. Token set and rationale:
- *                        {@link MODEL_CAPACITY_REASONS}.
- * - `transient`        — 408/5xx returned verbatim by the gateway (no retries);
- *                        carries optional retryAfterSeconds from the upstream
- *                        Retry-After header (503 commonly ships one)
+ * - `rate_limited`     — 429 specifically, kept apart from `transient` so the downstream
+ *                        status is preserved; optional retryAfterSeconds
+ * - `overloaded`       — 5xx whose body *names* model-capacity shortage: a **known**
+ *                        failure state, split out of `transient` ({@link MODEL_CAPACITY_REASONS})
+ * - `transient`        — 408/5xx returned verbatim (no retries); optional retryAfterSeconds
  * - `network`          — axios send error (no HTTP response)
  */
 
@@ -103,19 +89,16 @@ function stringifyCause(cause: unknown): string {
 }
 
 // ============================================================================
-// Body inspection helpers — string-based classification of upstream error
-// bodies. `classifyErrorBody` handles the status-agnostic body rules; capacity
-// classification is deliberately NOT here — it is status-gated to 5xx and needs
-// the response headers (Retry-After), so it lives in the executor's 5xx branch
-// via `matchModelCapacityReason` (see its doc). Add new body rules with that
-// split in mind, not by widening `classifyErrorBody`.
+// Body inspection helpers. `classifyErrorBody` holds the status-agnostic body
+// rules; capacity classification is deliberately NOT there — it is 5xx-gated and
+// needs the response headers (Retry-After), so it lives in the executor's 5xx
+// branch via `matchModelCapacityReason`. Add new body rules with that split in
+// mind, not by widening `classifyErrorBody`.
 // ============================================================================
 
 /**
- * Classify an upstream 4xx/5xx response body into a more specific kind
- * when possible. Returns `undefined` if the body doesn't match a known
- * pattern, letting the caller fall back to a generic `bad_request` or
- * `transient` variant.
+ * Classify an upstream 4xx/5xx body into a more specific kind; `undefined` lets
+ * the caller fall back to a generic `bad_request` / `transient`.
  */
 export function classifyErrorBody(
   status: number,
@@ -148,10 +131,9 @@ export function classifyErrorBody(
 }
 
 /**
- * Upstream `reason` tokens meaning **"this account's usage limit is used up"** — exactly the set
- * kiro-cli's KAS client turns into its non-retryable `UsageLimitReachedError` /
- * `OverageLimitReachedError`, whether they arrive on `ServiceQuotaExceededException` (402) or on
- * `ThrottlingException` (429). Evidence: 踩坑「额度耗尽」.
+ * Upstream `reason` tokens meaning **"this account's usage limit is used up"**: the set kiro-cli's
+ * KAS turns into non-retryable `UsageLimitReachedError` / `OverageLimitReachedError`, on either
+ * `ServiceQuotaExceededException` (402) or `ThrottlingException` (429). Evidence: 踩坑「额度耗尽」.
  */
 const USAGE_LIMIT_REASONS = [
   'MONTHLY_REQUEST_COUNT',
@@ -168,13 +150,11 @@ const USAGE_LIMIT_REASONS = [
  *
  * - **Any 402 counts**, whatever the body says: KiroRuntimeService's only 402 is
  *   `ServiceQuotaExceededException` (reasons MONTHLY_REQUEST_COUNT / OVERAGE_REQUEST_LIMIT_EXCEEDED /
- *   CONVERSATION_LIMIT_EXCEEDED). The body scan this replaced only knew MONTHLY_REQUEST_COUNT and sent
- *   an exhausted overage cap to `bad_request` → 400 "check your payload".
+ *   CONVERSATION_LIMIT_EXCEEDED).
  * - **Other 4xx count only on a declared {@link USAGE_LIMIT_REASONS} token** — above all a 429
  *   `ThrottlingException` + MONTHLY/DAILY_REQUEST_COUNT, which would otherwise be forwarded as a
- *   retryable 429 and have clients back off against a limit that resets next day / month.
- *   Declared-only (no prose scan) because here an over-match is the costly side: it would turn a
- *   genuinely retryable rate limit into a hard stop.
+ *   retryable 429 against a limit that resets next day / month. Declared-only (no prose scan):
+ *   here an over-match is the costly side, turning a retryable rate limit into a hard stop.
  *
  * ★ Do NOT unify with {@link matchModelCapacityReason}: capacity is a 5xx-gated retryable signal,
  * this is a 4xx non-retryable one, and the two have opposite over-match costs.
@@ -197,20 +177,17 @@ export function isBearerTokenInvalidBody(body: string): boolean {
 
 /**
  * Upstream `reason` tokens that mean **"this model has no capacity right now"**.
- *
- * The upstream reports the *same* condition under three different wire shapes:
+ * Upstream reports the *same* condition in three wire shapes:
  *
  *   1. `429` + `INSUFFICIENT_MODEL_CAPACITY`  ("I am experiencing high traffic…")
  *   2. `500` + `MODEL_TEMPORARILY_UNAVAILABLE` ("Encountered unexpectedly high load…")
  *   3. a mid-stream `ThrottlingException` / `InternalServerException` frame
  *
- * (1) reaches the client as a 429, and (3) as 503/`overloaded_error` — but (3)
- * only when the frame carries one of the *named* exception types in
- * `claude/stream.ts` RETRYABLE_UPSTREAM_ERROR_CODES; a mid-stream frame with the
- * generic `code:"error"` is not in that set and still surfaces as 502 (踩坑「空流有界重试」).
- * Without this set, (2) would fall into the generic 5xx bucket and get compressed
- * to 502/`api_error`, which reads as "the gateway broke" rather than "retry later".
- * This set is what lets the executor tell (2) apart from a genuinely unknown 5xx.
+ * (1) reaches the client as 429; (3) as 503/`overloaded_error` only when the frame
+ * carries a *named* exception type in `claude/stream.ts` RETRYABLE_UPSTREAM_ERROR_CODES
+ * (generic `code:"error"` still surfaces as 502, 踩坑「空流有界重试」). This set lets the
+ * executor tell (2) from a genuinely unknown 5xx, which would otherwise be compressed
+ * to 502/`api_error` — "the gateway broke" instead of "retry later".
  */
 const MODEL_CAPACITY_REASONS = [
   'MODEL_TEMPORARILY_UNAVAILABLE',
@@ -221,14 +198,10 @@ const MODEL_CAPACITY_REASONS = [
 type ModelCapacityReason = (typeof MODEL_CAPACITY_REASONS)[number];
 
 /**
- * Every **non-empty** `reason` the body *declares*, from `reason` and
- * `error.reason`. Empty = "upstream told us nothing", which is distinct from
- * "upstream told us something we don't recognise".
- *
+ * Every **non-empty** `reason` the body *declares*, from `reason` and `error.reason`.
  * Both levels are collected (not `a ?? b`) so an unrecognised top-level `reason`
- * can't mask the nested one. Empty strings are dropped: `{"reason":""}` declares
- * nothing, and counting it would suppress {@link matchModelCapacityReason}'s
- * fallback scan for a body that named no reason at all.
+ * can't mask the nested one. `{"reason":""}` declares nothing; counting it would
+ * suppress {@link matchModelCapacityReason}'s fallback scan.
  */
 function declaredReasons(body: string): string[] {
   let value: unknown;
@@ -245,20 +218,14 @@ function declaredReasons(body: string): string[] {
 }
 
 /**
- * Return the model-capacity reason token named by this response body, or
- * `undefined` if the body doesn't name one.
+ * The model-capacity reason token this body names, or `undefined`. A token, not a
+ * boolean, so it goes straight into a structured log field (踩坑「跨模型对照」).
  *
- * Returns the **token**, not a boolean, so the caller can put it straight into a
- * structured log field — triage otherwise has to substring-match formatted
- * `error` prose to tell "high load" apart from a generic 500 (踩坑「跨模型对照」).
- *
- * ★ **Precedence is load-bearing: the declared `reason` first, whole-body scan
- * only as fallback.** A body-wide `includes` matches the token *anywhere* — in
- * `message` prose, in a nested diagnostic, in request content the upstream echoed
- * back — so scanning first would relabel a generic 500 as a capacity event and
- * stamp a token upstream never declared into the very dimension this exists to
- * make trustworthy. The scan is kept for non-JSON bodies and shapes we don't
- * know, so a wire-format change can't silently disable the relabelling.
+ * ★ **Precedence is load-bearing: declared `reason` first, whole-body scan only as
+ * fallback.** `includes` matches the token *anywhere* (message prose, nested
+ * diagnostics, echoed request content), so scanning first would relabel a generic
+ * 500 as a capacity event with a token upstream never declared. The scan stays for
+ * non-JSON / unknown shapes so a wire-format change can't silently disable the relabelling.
  */
 export function matchModelCapacityReason(body: string): ModelCapacityReason | undefined {
   const declared = declaredReasons(body);

@@ -54,6 +54,8 @@ function sseItems(payload: string): Array<Record<string, unknown>> {
 function conversationState(body: Record<string, unknown>) {
   return body.conversationState as {
     conversationId: string;
+    rootConversationId: string;
+    agentContinuationId: string;
     history: Array<{ assistantResponseMessage?: Record<string, unknown> }>;
   };
 }
@@ -290,8 +292,9 @@ describe('session key → conversationId', () => {
     const ids = rec.bodies.map((b) => conversationState(b).conversationId);
     expect(ids[0]).toBe(ids[1]);
     expect(ids[2]).not.toBe(ids[0]);
-    expect(ids[3]).not.toBe(ids[4]);
-    expect(new Set([ids[0], ids[2], ids[3], ids[4]]).size).toBe(4);
+    // 没有键:由对话开头派生,同样的开头落在同一个 id 上(随机 id 让 GPT 每轮冷价)
+    expect(ids[3]).toBe(ids[4]);
+    expect(new Set([ids[0], ids[2], ids[3]]).size).toBe(3);
     expect(ids[0]).toMatch(
       /^sess_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
@@ -305,15 +308,17 @@ describe('session key → conversationId', () => {
     await post(app, 'responses', { model: GPT, input: 'hi', prompt_cache_key: 'thread-a' });
     await post(app, 'chat/completions', { model: GPT, messages, prompt_cache_key: 'thread-a' });
     await post(app, 'chat/completions', { model: GPT, messages, prompt_cache_key: 42 });
-    await post(app, 'chat/completions', { model: GPT, messages, prompt_cache_key: 42 });
+    await post(app, 'chat/completions', { model: GPT, messages });
     const ids = rec.bodies.map((b) => conversationState(b).conversationId);
     expect(ids[1]).toBe(ids[0]);
-    expect(ids[2]).not.toBe(ids[3]);
+    // 非字符串键当没给:与不带键的请求同样按开头派生
+    expect(ids[2]).toBe(ids[3]);
+    expect(ids[2]).not.toBe(ids[0]);
   });
 
   it('maps Codex subagent threads to KAS subagent sessions', async () => {
     // KAS 的 subagent:自己的 conversationId 与 acid、rootConversationId 指向父会话、顶层 agentMode
-    // 换成子 agent 的(2.23.1 抓包)。Codex 父子共用 prompt_cache_key,只有 thread-id 不同。
+    // 换成子 agent 的(kiro-cli 抓包)。Codex 父子共用 prompt_cache_key,只有 thread-id 不同。
     const rec: Recorder = { bodies: [] };
     app = await buildApp(gptToolFrames, rec);
     const body = { model: GPT, input: 'hi', prompt_cache_key: 'root-session' };
@@ -327,23 +332,27 @@ describe('session key → conversationId', () => {
     expect(ids[1]).toBe(ids[0]);
     expect(ids[3]).toBe(ids[2]);
     expect(new Set([ids[0], ids[2], ids[4]]).size).toBe(3);
-    const cs = (i: number) => rec.bodies[i].conversationState as Record<string, unknown>;
-    expect(cs(0).rootConversationId).toBe(ids[0]);
-    expect(cs(2).rootConversationId).toBe(ids[0]);
-    expect(cs(4).rootConversationId).toBe(ids[0]);
+    expect(states[0].rootConversationId).toBe(ids[0]);
+    expect(states[2].rootConversationId).toBe(ids[0]);
+    expect(states[4].rootConversationId).toBe(ids[0]);
     expect(rec.bodies[0].agentMode).toBeUndefined(); // 主会话的模式由发送层填
     expect(rec.bodies[2].agentMode).toBe('general-task-execution');
-    expect(cs(2).agentContinuationId).toBeTypeOf('string');
-    expect(cs(2).agentContinuationId).not.toBe(cs(0).agentContinuationId);
+    expect(states[2].agentContinuationId).toBeTypeOf('string');
+    expect(states[2].agentContinuationId).not.toBe(states[0].agentContinuationId);
   });
 
   it('does not treat a thread-id without prompt_cache_key as a session', async () => {
     const rec: Recorder = { bodies: [] };
     app = await buildApp(gptToolFrames, rec);
     await post(app, 'responses', { model: GPT, input: 'hi' }, { 'thread-id': 'child-1' });
-    await post(app, 'responses', { model: GPT, input: 'hi' }, { 'thread-id': 'child-1' });
-    const ids = rec.bodies.map((b) => conversationState(b).conversationId);
-    expect(ids[0]).not.toBe(ids[1]);
+    await post(app, 'responses', { model: GPT, input: 'hi' }, { 'thread-id': 'child-2' });
+    await post(app, 'responses', { model: GPT, input: 'hi' });
+    const states = rec.bodies.map(conversationState);
+    // thread-id 不参与:三个请求都按开头派生成同一个主会话,不是 subagent
+    expect(states[1].conversationId).toBe(states[0].conversationId);
+    expect(states[2].conversationId).toBe(states[0].conversationId);
+    expect(states[0].rootConversationId).toBe(states[0].conversationId);
+    expect(rec.bodies[0].agentMode).toBeUndefined();
   });
 
   it('carries no reasoning across sessions: the gateway keeps no per-session state', async () => {

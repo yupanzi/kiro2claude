@@ -1,15 +1,7 @@
 /**
- * 启动期 auto-capture 钩子
- *
- * 设置了 `KIRO2CLAUDE_AUTO_CAPTURE_PROFILE=true` 时，服务启动阶段调用
- * `scripts/capture-kiro-cli.sh` 从本机真实 kiro-cli 二进制抓一次最新
- * 的 client profile，写到 `$TMPDIR` 的固定文件，然后把
- * `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向它并刷新 client-profile 缓存。
- *
- * 设计要点：
- * - 失败只 warn，不挂服务 —— 抓取失败时仍然能用仓库里的 fixture 或内置 fallback。
- * - 用 child_process.spawnSync 同步跑，与项目其它启动期加载（config / credentials）
- *   的同步风格一致，让「启动完成」这一时点确定。
+ * 启动期 auto-capture(`KIRO2CLAUDE_AUTO_CAPTURE_PROFILE=true`):调 `scripts/capture-kiro-cli.sh`
+ * 从本机 kiro-cli 抓一次 client profile 写到 `$TMPDIR`,把 `KIRO2CLAUDE_CLIENT_PROFILE_PATH` 指向它
+ * 并刷新缓存。失败只 warn,退回 fixture 或内置 fallback;`spawnSync` 同步,与其它启动期加载一致。
  */
 
 import { spawnSync } from 'node:child_process';
@@ -24,17 +16,13 @@ import { reloadKiroClientProfile } from './client-profile.js';
 import { cleanKiroCliEnv } from './subprocess-env.js';
 
 interface CaptureScriptLookup {
-  /** 命中的脚本绝对路径；`undefined` = 没找到 */
+  /** 绝对路径;`undefined` = 没找到 */
   script?: string;
   /** 探过的候选，找不到时进 warn；空数组 = `import.meta.url` 不可用 */
   probed: string[];
 }
 
-/**
- * 查找 `scripts/capture-kiro-cli.sh`，相对本文件位置逐级向上。走查算法与理由见
- * `shared/paths.ts` 的 `findUpwards()`；同款调用还有 `client-profile.ts` 的
- * `resolveDefaultFixturePath()` 与 `index.ts` 的 `resolvePluginRoot()`。
- */
+/** 相对本文件逐级向上找 `scripts/capture-kiro-cli.sh`,见 `shared/paths.ts` 的 `findUpwards()`。 */
 function findCaptureScript(): CaptureScriptLookup {
   try {
     const from = path.dirname(fileURLToPath(import.meta.url));
@@ -47,11 +35,11 @@ function findCaptureScript(): CaptureScriptLookup {
 }
 
 export interface AutoCaptureOptions {
-  /** 是否启用 auto-capture（`KIRO2CLAUDE_AUTO_CAPTURE_PROFILE=true`） */
+  /** `KIRO2CLAUDE_AUTO_CAPTURE_PROFILE` */
   enabled: boolean;
-  /** kiro-cli 可执行文件路径（`KIRO2CLAUDE_CLI_BIN`），默认 `kiro-cli` */
+  /** `KIRO2CLAUDE_CLI_BIN`,默认 `kiro-cli` */
   kiroCliBin?: string;
-  /** 覆盖捕获超时（毫秒），默认 30s */
+  /** 默认 30s */
   timeoutMs?: number;
 }
 
@@ -62,12 +50,9 @@ export interface AutoCaptureResult {
 }
 
 /**
- * 执行启动期 auto-capture，返回可读结果供 `index.ts` 打 info/warn。
- *
- * ★ 「从不抛异常」靠这里的 try/catch 兜实，不是靠内部每步恰好不抛：`spawnSync`
- * 参数非法时会**抛**而非落进 `result.error`，而 `index.ts` 调用处没有 try/catch，
- * 穿透一次就是整个网关启动失败——而它刷新的只是一份可选 profile，失败退回
- * fixture / FALLBACK 完全够用。反向守卫见 `test/kiro/auto-capture.test.ts`。
+ * 从不抛异常,靠这层 try/catch 兜实:`spawnSync` 参数非法时会**抛**而非落进 `result.error`,
+ * `index.ts` 调用处没有 try/catch,穿透即网关启动失败,而刷新的只是一份可选 profile。
+ * 守卫 `test/kiro/auto-capture.test.ts`。
  */
 export function runStartupAutoCapture(options: AutoCaptureOptions): AutoCaptureResult {
   if (!options.enabled) {
@@ -83,7 +68,7 @@ export function runStartupAutoCapture(options: AutoCaptureOptions): AutoCaptureR
   }
 }
 
-/** `runStartupAutoCapture` 的主体。允许抛——由上面那层统一兜成 `failed`。 */
+/** 允许抛,由 `runStartupAutoCapture` 兜成 `failed`。 */
 function runCapture(options: AutoCaptureOptions): AutoCaptureResult {
   const bin = options.kiroCliBin ?? 'kiro-cli';
   const { script, probed } = findCaptureScript();
@@ -97,7 +82,7 @@ function runCapture(options: AutoCaptureOptions): AutoCaptureResult {
     };
   }
 
-  // 文件名不带 pid：每次启动覆盖同一个位置，避免 /tmp 里累积
+  // 不带 pid:每次覆盖同一文件,避免 /tmp 累积
   const outPath = path.join(os.tmpdir(), 'kiro2claude-profile.json');
   const timeoutMs = options.timeoutMs ?? 30_000;
 
@@ -138,7 +123,6 @@ function runCapture(options: AutoCaptureOptions): AutoCaptureResult {
     };
   }
 
-  // 指向新生成的 profile，然后刷新 client-profile 缓存
   process.env.KIRO2CLAUDE_CLIENT_PROFILE_PATH = outPath;
   try {
     const profile = reloadKiroClientProfile();

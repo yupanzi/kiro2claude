@@ -1,9 +1,9 @@
 /**
  * OpenAI 层共享非流式传输(chat + responses 共用)。
  *
- * 重试循环 + reduceKiroResponse + upstreamError/silentFailure + 计费 hook 全在
- * 这里;协议差异只有「用归约结果构建响应对象」一处,通过 `buildResponse` 回调注入。
- * usage 用原始 token(见回调实现),不经 buildClaudeUsagePayload;plugin 覆写只取缓存命中。
+ * 重试循环 + reduceKiroResponse + upstreamError/silentFailure + 计费 hook 全在这里;协议差异只有
+ * 构建响应对象一处,经 `buildResponse` 注入。usage 用原始 token,不经 buildClaudeUsagePayload;
+ * plugin 覆写只取缓存命中。
  */
 
 import type { AxiosResponse } from 'axios';

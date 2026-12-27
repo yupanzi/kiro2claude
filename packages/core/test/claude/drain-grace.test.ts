@@ -5,13 +5,9 @@
  * (`POST_DISCONNECT_DRAIN_IDLE_MS` = 15s)去吐完尾帧(Metering);超时未动静就
  * **主动 destroy** 上游 socket,免得一个没人读的流占满连接池。
  *
- * 这里钉住的是那次 destroy 的**善后**:socket 被我们自己销毁后,读流循环必然
- * 抛 `ERR_STREAM_PREMATURE_CLOSE`。那是我们那一行 `destroy()` 的直接结果,不是
- * 上游故障 —— 不能记成 error。
- *
- * 回归背景:修复前每次 drain-grace 到期都配一条 level-50 的
- * `error reading response stream: ERR_STREAM_PREMATURE_CLOSE`,生产日志里 warn 与
- * error 计数严格 1:1 —— 100% 由网关自己制造,却在运维视角上表现为「上游在报错」。
+ * 这里钉住那次 destroy 的善后:socket 被网关自己销毁后,读流循环必然抛
+ * `ERR_STREAM_PREMATURE_CLOSE`。那是 `destroy()` 的直接结果,不是上游故障,不能记成
+ * error;否则每次宽限窗到期都多一条 error,运维视角上表现为「上游在报错」。
  */
 
 import { Readable } from 'node:stream';
@@ -29,9 +25,8 @@ const MODEL = 'claude-opus-5-5';
 /** 与 stream-handler.ts 的 POST_DISCONNECT_DRAIN_IDLE_MS 对齐。 */
 const DRAIN_IDLE_MS = 15_000;
 
-// —— spy 读取:两个投影,msg-only 与全字段。本仓库两种 pino 调用形态并存
-// (`warn('str')` 与 `warn({msg,...})`),collectMsgs 必须容忍前者,collectFields
-// 只对后者有意义 —— 放一起,免得日后有人只改其一。
+// —— spy 读取:两种 pino 调用形态并存(`warn('str')` 与 `warn({msg,...})`),
+// collectMsgs 容忍前者,collectFields 只对后者有意义;放一起,免得只改其一。
 
 /** 收集某个 pino level 上所有调用的 `msg` 字段。 */
 function collectMsgs(spy: { mock: { calls: unknown[][] } }): string[] {
@@ -147,7 +142,7 @@ describe('post-disconnect drain grace: self-destroy is not an upstream error', (
       // destroy 这一步本身仍要留痕(运维需要知道有流被主动回收)。
       expect(collectMsgs(warnSpy).some((m) => m.includes('drain grace expired'))).toBe(true);
 
-      // ★ 核心断言:我们自己 destroy 引发的读流异常不得记为 error。
+      // 网关自己 destroy 引发的读流异常不得记为 error。
       const errorMsgs = collectMsgs(errorSpy);
       expect(errorMsgs).not.toContain('error reading response stream');
 
@@ -164,9 +159,8 @@ describe('post-disconnect drain grace: self-destroy is not an upstream error', (
   });
 
   it('a genuine mid-stream read failure is still logged at error', async () => {
-    // 反向守卫:上面的豁免只对「我们自己 destroy」生效。上游真的把连接摔了
-    // (destroy 带 error、宽限窗从未武装)仍必须是 error —— 否则这个修复就把
-    // 真故障一起静音了。
+    // 反向守卫:豁免只对网关自己 destroy 生效。上游真的把连接摔了(destroy 带
+    // error、宽限窗从未武装)仍是 error,否则真故障一起被静音。
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined as never);
     try {
       const upstream = new Readable({ read() {} });
@@ -186,17 +180,12 @@ describe('post-disconnect drain grace: self-destroy is not an upstream error', (
 /**
  * drain grace 到期丢掉尾帧 Metering 时的**账目**后果。
  *
- * credit 只在流末尾那一帧里。客户端断连后宽限窗到期、网关自己 destroy 了 socket,
- * 这一帧就永远收不到 —— 而上游那边内容早已生成、**照常扣费**。消费方
- * (plugin-metering)看到 `kiro.creditsUsed == null` 会整笔跳过,于是累计用量
- * 系统性偏低,且没有任何痕迹。
+ * credit 只在流末尾那一帧里。宽限窗到期、网关自己 destroy 了 socket,这一帧就永远收不到,
+ * 而上游内容早已生成、照常扣费。plugin-metering 看到 `kiro.creditsUsed == null` 会整笔
+ * 跳过,累计用量系统性偏低且无痕迹(生产上 `drained_after_disconnect=true` 减去拿到 usage
+ * 的条数,恰等于 `drain grace expired` 的 warn 数)。
  *
- * 生产实测(2026-08-04,三台 fleet):`drained_after_disconnect=true` 的条数减去
- * 实际拿到 usage 的条数,精确等于 `drain grace expired` 的 warn 数 —— c1 差 0/
- * grace 0、c2 差 2/grace 2、c3 差 6/grace 6,三台全中。
- *
- * 这里钉的是:那笔漏账必须被**显式标记**(而不是混同成一个普通的「本来就没有
- * credit」),让插件与运维都能把它和真·空流区分开。
+ * 所以漏账必须显式标记,而不是混同成「本来就没有 credit」,让插件与运维能把它和真空流区分开。
  */
 describe('post-disconnect drain grace: the dropped Metering frame is accounted for', () => {
   it('flags metering_lost / kiro.meteringMissing when grace expiry drops the tail Metering frame', async () => {
@@ -222,7 +211,7 @@ describe('post-disconnect drain grace: the dropped Metering frame is accounted f
       expect(captured).toHaveLength(1);
       expect(captured[0].credits).toBeUndefined();
 
-      // ★ 核心断言:这笔漏账被显式标记,而不是表现为普通的「没有 credit」。
+      // 漏账被显式标记,而不是表现为普通的「没有 credit」。
       expect(captured[0].missing).toBe(true);
 
       // 运维侧同样要能 grep 到,否则漏账规模无从统计。
@@ -243,8 +232,7 @@ describe('post-disconnect drain grace: the dropped Metering frame is accounted f
   });
 
   it('does not flag a stream whose tail Metering frame arrived normally', async () => {
-    // 反向守卫:正常收尾的流绝不能被标成漏账 —— 否则这个字段一文不值,运维
-    // 按它统计出来的漏账规模会等于全部流量。
+    // 反向守卫:正常收尾的流不能被标成漏账,否则按它统计的漏账规模等于全部流量。
     const infoSpy = vi.spyOn(logger, 'info').mockImplementation(() => undefined as never);
     try {
       const upstream = Readable.from(

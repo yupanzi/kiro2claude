@@ -261,15 +261,15 @@ describe('MODEL_TRAITS: 模型特征', () => {
   it('支持的模型是 exhaustive list,全部走原生 reasoning', () => {
     expect([...MODEL_TRAITS.keys()].sort()).toEqual(
       [
-        // 2026-09-27 ListAvailableModels:thinking 只有 adaptive、effort 五档默认 medium
+        // ListAvailableModels:thinking 只有 adaptive、effort 五档默认 medium
         'claude-opus-5.5',
         // ListAvailableModels:thinking adaptive / disabled、effort 五档默认 high
         'claude-sonnet-5',
-        // 2026-10-07 ListAvailableModels:thinking adaptive / between_tools、effort 五档默认 high
+        // ListAvailableModels:thinking adaptive / between_tools、effort 五档默认 high
         'claude-sonnet-5.5',
-        // 2026-10-24 ListAvailableModels:thinking adaptive / disabled、effort 五档默认 medium
+        // ListAvailableModels:thinking adaptive / disabled、effort 五档默认 medium
         'claude-haiku-5.5',
-        // 2026-12-17 ListAvailableModels:effort 五档默认 medium、没有 none
+        // ListAvailableModels:effort 五档默认 medium、没有 none
         'amazon-ergo',
         // GPT-5.6 系列走 additionalModelRequestFields.reasoning(内容加密不可 surface)
         'gpt-5.6-sol',
@@ -279,7 +279,7 @@ describe('MODEL_TRAITS: 模型特征', () => {
     );
   });
 
-  it('GPT-5.6 的 context window 是 986K(上游 2026-12 起的百分比分母)', () => {
+  it('GPT-5.6 的 context window 是 986K(上游的百分比分母)', () => {
     for (const m of ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       expect(getContextWindowSize(m)).toBe(986_000);
     }
