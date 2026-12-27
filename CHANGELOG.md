@@ -1,3 +1,10 @@
+# [2.2.0](https://github.com/yupanzi/kiro2claude/compare/v2.1.0...v2.2.0) (2026-12-27)
+
+
+### Features
+
+* /models 只列账号此刻可用的模型 ([cd0f8f4](https://github.com/yupanzi/kiro2claude/commit/cd0f8f44181b3ca9b1c3ca40e5159c1c5d4586d3))
+
 # [2.1.0](https://github.com/yupanzi/kiro2claude/compare/v2.0.0...v2.1.0) (2026-12-27)
 
 
