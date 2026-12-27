@@ -1,3 +1,10 @@
+# [2.1.0](https://github.com/yupanzi/kiro2claude/compare/v2.0.0...v2.1.0) (2026-12-27)
+
+
+### Features
+
+* 对齐 kiro-cli 3.14.0,支持 Codex 联网搜索,修复 GPT 缓存冷启动 ([aff023f](https://github.com/yupanzi/kiro2claude/commit/aff023f7fad9817bf4a4b6c041c3528a4bf0db26))
+
 # 2.0.0 (2026-12-18)
 
 v2 从一个新的根提交开始。v1 归档在 [`v1`](https://github.com/yupanzi/kiro2claude/tree/v1) 分支,最后一个版本是 [v1.15.2](https://github.com/yupanzi/kiro2claude/releases/tag/v1.15.2),不再维护。
