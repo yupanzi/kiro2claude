@@ -1,3 +1,10 @@
+# [2.3.0](https://github.com/yupanzi/kiro2claude/compare/v2.2.0...v2.3.0) (2026-12-28)
+
+
+### Features
+
+* 识别按人订阅与共享额度池,成本地板按账号定价 ([1edd1fd](https://github.com/yupanzi/kiro2claude/commit/1edd1fd67cf4b0e69b08d5333a7b2228b10b6dbc))
+
 # [2.2.0](https://github.com/yupanzi/kiro2claude/compare/v2.1.0...v2.2.0) (2026-12-27)
 
 
