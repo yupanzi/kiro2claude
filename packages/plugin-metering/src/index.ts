@@ -26,7 +26,7 @@ import { initMeteringCounter, type MeteringResult, recordMeteringUsage } from '.
  */
 class MeteringPlugin extends BasePlugin {
   readonly name = 'metering';
-  readonly version = '1.0.0';
+  readonly version = '1.1.0';
 
   async register(ctx: PluginContext): Promise<void> {
     if (parseEnvBool(ctx.env.KIRO2CLAUDE_METERING_DISABLE)) {
@@ -45,16 +45,25 @@ class MeteringPlugin extends BasePlugin {
 
     try {
       const snapshot = await provider.getUsageLimits();
+      const kind = snapshot.subscription?.kind;
       if (!snapshot.limit) {
-        ctx.logger.warn(
-          { snapshot },
-          'plugin-metering: usage-limits returned zero limit, plugin idle',
-        );
+        // 共享额度池的席位本来就没有本人的额度(池的总额不是),不是故障
+        if (kind === 'pooled') {
+          ctx.logger.info(
+            { subscription_kind: kind },
+            'plugin-metering: credit-pool seat has no per-user quota, plugin idle',
+          );
+        } else {
+          ctx.logger.warn(
+            { snapshot },
+            'plugin-metering: usage-limits returned zero limit, plugin idle',
+          );
+        }
         return;
       }
       initMeteringCounter(snapshot.limit, snapshot.current);
       ctx.logger.info(
-        { usage_limit: snapshot.limit, current_usage: snapshot.current },
+        { usage_limit: snapshot.limit, current_usage: snapshot.current, subscription_kind: kind },
         'plugin-metering: counter initialized',
       );
     } catch (err) {

@@ -93,7 +93,7 @@ Capability 是 host 不暴露内部类型而提供的命名服务,按字符串�
 
 | Capability 名 | 形状 | 提供方 |
 |---|---|---|
-| `'usage-limits'` | `UsageLimitsProvider`(`getUsageLimits(): Promise<UsageSnapshot>`,`limit` / `current`;`resetAt` 当前 host 不填) | core |
+| `'usage-limits'` | `UsageLimitsProvider`(`getUsageLimits(): Promise<UsageSnapshot>`:本人的 `limit` / `current`、窗口重置时间 `resetAt`、订阅事实 `subscription`(`kind` = `individual` / `pooled` / `free` / `unknown`,上游 SKU、是否开了超额、上游报的超额单价;不含定价)。共享额度池的席位没有本人额度时 `limit` 为 0,池的总额不算本人的。启动时多个插件来取共用一次上游调用) | core |
 
 ### Hooks(钩子)
 

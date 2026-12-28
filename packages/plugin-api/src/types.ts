@@ -94,21 +94,55 @@ export type UsageFinishHook = (event: UsageFinishEvent) => void | Promise<void>;
 
 /**
  * Capability name 'usage-limits' — exposes upstream quota snapshot.
- * The host adapts its token manager's GetUsageLimits (first usage breakdown)
- * into this shape; plugins consume it via
- * ctx.getCapability<UsageLimitsProvider>('usage-limits').
+ * The host adapts its token manager's GetUsageLimits into this shape (the
+ * account's own allowance, plus how the account is billed); plugins consume it
+ * via ctx.getCapability<UsageLimitsProvider>('usage-limits'). The host caches
+ * the upstream call per account, so several plugins asking at startup cost one
+ * upstream request.
  */
 export interface UsageLimitsProvider {
   getUsageLimits(): Promise<UsageSnapshot>;
 }
 
 export interface UsageSnapshot {
-  /** Total quota for the current billing window (credits). */
+  /**
+   * The account's own quota for the current billing window (credits). 0 when
+   * the account has no per-user allowance — e.g. a credit-pool seat without a
+   * per-user usage limit (the pool-wide total is not a per-user quota and is
+   * not reported here).
+   */
   readonly limit: number;
   /** Credits already consumed within the window. */
   readonly current: number;
-  /** Window reset timestamp (ms since epoch). The current host never fills it (always undefined). */
+  /** Window reset timestamp (ms since epoch); absent when upstream does not report one (hosts before plugin-api 1.1 never fill it). */
   readonly resetAt?: number;
+  /** How the account is billed. Absent on hosts before plugin-api 1.1. */
+  readonly subscription?: SubscriptionSnapshot;
+}
+
+/**
+ * How the upstream account is billed:
+ * - 'individual': per-user plan (Kiro Pro / Pro+ / Pro Max / Power).
+ * - 'pooled':     seat in a shared credit pool ("credit sharing").
+ * - 'free':       free tier.
+ * - 'unknown':    upstream gave nothing the host recognizes.
+ */
+export type SubscriptionKind = 'individual' | 'pooled' | 'free' | 'unknown';
+
+/**
+ * Facts the upstream reports about the account's subscription. The host does
+ * not price them: what a credit costs per kind is a pricing plugin's call.
+ */
+export interface SubscriptionSnapshot {
+  readonly kind: SubscriptionKind;
+  /** Upstream display title, e.g. "KIRO POWER". */
+  readonly title?: string;
+  /** Upstream machine-readable SKU, e.g. "Q_DEVELOPER_STANDALONE_POWER". */
+  readonly type?: string;
+  /** Whether usage past `limit` is billed as overage instead of blocked. */
+  readonly overageEnabled: boolean;
+  /** Upstream-reported USD per overage credit; absent when upstream does not report one. */
+  readonly overageRateUsd?: number;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

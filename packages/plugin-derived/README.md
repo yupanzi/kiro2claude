@@ -15,6 +15,16 @@ Kiro 上游的计量帧(`meteringEvent.usage`)只给一个聚合 credit 数,没�
 - **GPT-5.6**(sol / terra / luna):`deriveKiroUsage` 顶部的专属分支,按 GPT 自己的计费公式反演缓存,成本锚定 `credits × KIRO_OVERAGE_RATE`,`derivedStatus = 'gpt_credit_anchored'`。**切勿给 GPT 在 `CLAUDE_MODELS` 登记一行**。公式、误差来源见 PITFALLS「GPT credit 锚定与缓存反演」,常数见 `creditAnchoredBreakdown` 头注释
 - **amazon-ergo**:同一套反演、自己的系数(`ERGO_RATES`),`derivedStatus = 'credit_anchored'`
 
+## 成本地板按账号定价
+
+`finalCostUsd` 不低于这一单 credits 的上游成本 `upstreamCostUsd`(平均单价 `upstreamCreditRateUsd`)。启动时经 `usage-limits` capability 读一次账号的订阅(`src/billing.ts`):
+
+- 按人订阅(Pro / Pro+ / Pro Max / Power):额度内 $0.02 / credit;超出额度且开了超额的部分按上游报的超额单价(没报时 $0.04),跨线那一单按比例拆
+- 共享额度池的席位:$0.04 / credit
+- free、认不出的账号、host 不报订阅或读取失败:$0.04,与识别订阅之前一样
+
+只有地板随账号变:token 反演与 GPT / ergo 的成本锚定不变。已用量在内存里逐单累加,过了计费窗口重置时间清零并重新读一次账号。
+
 ## 依赖
 
 无 `dependsOn`。反演只读 host 注入的 `'kiro.creditsUsed'` meta key,不依赖 `metering` 插件的 wire 输出,与它的加载顺序无关。
@@ -25,6 +35,7 @@ Kiro 上游的计量帧(`meteringEvent.usage`)只给一个聚合 credit 数,没�
 |---|---|
 | KiroPlugin manifest + hook 注册 | `src/index.ts` |
 | 反演公式 / 价格表 / 常数 `KIRO_K_IN` `KIRO_K_OUT` `KIRO_CACHE_READ_RATIO` | `src/derive.ts` |
+| 按账号的 credit 单价 / 成本地板 | `src/billing.ts` |
 
 ## 环境变量
 

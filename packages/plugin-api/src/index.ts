@@ -6,6 +6,8 @@ export type {
   PluginContext,
   PluginLogger,
   StandardUsageField,
+  SubscriptionKind,
+  SubscriptionSnapshot,
   UsageFinishEvent,
   UsageFinishHook,
   UsageFinishSource,

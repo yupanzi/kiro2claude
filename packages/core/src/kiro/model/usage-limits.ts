@@ -53,13 +53,40 @@
  * }
  * ```
  *
+ * ## 共享额度池(credit sharing)的席位(实测抓取)
+ *
+ * 与上面的差别只在这几处:
+ *
+ * ```json
+ * {
+ *   "subscriptionInfo": {
+ *     "subscriptionTitle": "KIRO CREDIT POOLING",
+ *     "type": "KIRO_POOLING_SEAT",
+ *     "upgradeCapability": "UPGRADE_INCAPABLE"
+ *   },
+ *   "usageBreakdownList": [
+ *     { "dimensionType": "NON_POOLED", "currentUsage": 0 },              // 没有 usageLimit
+ *     { "dimensionType": "POOLED", "currentUsage": 0, "usageLimit": 109 } // 整个池的总额,不是本人的
+ *   ]
+ * }
+ * ```
+ *
+ * 两项都没有 `overageRate` / `overageCap`。按人订阅的响应带不带 `dimensionType` 没有核实过,所以
+ * 选「本人那一项」时只排除 `POOLED`,不要求 `NON_POOLED`(见 `summarizeUsageLimits`)。
+ *
  * `getUsageLimits()` 固定带 `isEmailRequired=true`,所以 `/kiro/usage` 会下发邮箱(账户绑定了邮箱时)。
  */
 export interface UsageLimitsResponse {
   nextDateReset?: number;
+  overageConfiguration?: OverageConfiguration;
   subscriptionInfo?: SubscriptionInfo;
   usageBreakdownList: UsageBreakdown[];
   userInfo?: UserInfo;
+}
+
+export interface OverageConfiguration {
+  /** 观测到 "DISABLED" / "ENABLED" */
+  overageStatus?: string;
 }
 
 /**
@@ -73,14 +100,19 @@ export interface UserInfo {
 
 export interface SubscriptionInfo {
   subscriptionTitle?: string;
+  type?: string;
 }
 
 export interface UsageBreakdown {
+  /** 共享额度池的账号才有:"POOLED"(池的总额)/ "NON_POOLED" */
+  dimensionType?: string;
   currentUsage: number;
   currentUsageWithPrecision: number;
   bonuses: Bonus[];
   freeTrialInfo?: FreeTrialInfo;
   nextDateReset?: number;
+  /** USD / 超额 credit;共享额度池的席位不带 */
+  overageRate?: number;
   usageLimit: number;
   usageLimitWithPrecision: number;
 }

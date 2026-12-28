@@ -19,6 +19,7 @@ import { verifyInstalledKiroCliVersion } from './kiro/cli-version.js';
 import { loadCredentialsFromEnv } from './kiro/credentials-loader.js';
 import { KiroProvider } from './kiro/provider.js';
 import { SingleTokenManager } from './kiro/token-manager.js';
+import { sharedFor, summarizeUsageLimits, USAGE_LIMITS_SHARE_MS } from './kiro/usage-snapshot.js';
 import { loadConfigFromEnv } from './model/config.js';
 import { DEFAULT_GPT_CONTEXT_WINDOW } from './model/schemas/config-schema.js';
 import { CapabilityRegistry, discoverPlugins, HookBus } from './plugin-host/index.js';
@@ -190,14 +191,27 @@ async function main(): Promise<void> {
   const capabilities = new CapabilityRegistry();
 
   // 'usage-limits' capability:插件经 ctx.getCapability 取,不依赖 kiro-specific 的 SingleTokenManager。
+  // 启动时 metering 与 derived 先后来取,共用一次上游调用(`sharedFor`)。
+  let loggedSubscription: string | undefined;
   const usageLimitsProvider: UsageLimitsProvider = {
-    async getUsageLimits() {
-      const raw = await tokenManager.getUsageLimits();
-      const breakdown = raw.usageBreakdownList?.[0];
-      const limit = breakdown?.usageLimitWithPrecision ?? breakdown?.usageLimit ?? 0;
-      const current = breakdown?.currentUsageWithPrecision ?? breakdown?.currentUsage ?? 0;
-      return { limit, current };
-    },
+    getUsageLimits: sharedFor(USAGE_LIMITS_SHARE_MS, async () => {
+      const snapshot = summarizeUsageLimits(await tokenManager.getUsageLimits());
+      const sub = snapshot.subscription;
+      const key = JSON.stringify(sub);
+      // 订阅变了才记:账号按人订阅还是共享额度池,运维从这一行看
+      if (sub && key !== loggedSubscription) {
+        loggedSubscription = key;
+        logger.info({
+          msg: 'upstream subscription resolved',
+          subscription_kind: sub.kind,
+          subscription_title: sub.title,
+          subscription_type: sub.type,
+          usage_limit: snapshot.limit,
+          overage_enabled: sub.overageEnabled,
+        });
+      }
+      return snapshot;
+    }),
   };
   capabilities.register('usage-limits', usageLimitsProvider);
 

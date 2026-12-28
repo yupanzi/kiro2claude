@@ -1,9 +1,18 @@
-import { BasePlugin, type PluginContext, parseEnvBool } from '@kiro2claude/plugin-api';
+import {
+  BasePlugin,
+  type PluginContext,
+  type PluginLogger,
+  parseEnvBool,
+  type UsageLimitsProvider,
+  type UsageSnapshot,
+} from '@kiro2claude/plugin-api';
+import { CreditBilling } from './billing.js';
 import {
   type DerivedUsageBreakdown,
   deriveKiroUsage,
   initCacheReadRatio,
   initCreditDerive,
+  KIRO_OVERAGE_RATE,
 } from './derive.js';
 
 /**
@@ -17,6 +26,37 @@ function parseEnvNumber(raw: string | undefined): number | undefined {
   if (raw == null) return undefined;
   const trimmed = raw.trim();
   return trimmed === '' ? undefined : Number(trimmed);
+}
+
+function logBilling(logger: PluginLogger, billing: CreditBilling): void {
+  logger.info(
+    {
+      subscription_kind: billing.kind ?? 'unreported',
+      included_credit_rate_usd: billing.includedRateUsd,
+      overage_credit_rate_usd: billing.overageRateUsd,
+    },
+    'plugin-derived: upstream cost floor priced for this account',
+  );
+}
+
+/**
+ * The account's billing, or `undefined` (flat rate) when the host cannot say:
+ * no capability, or the upstream call failed.
+ */
+async function readAccount(
+  ctx: PluginContext,
+  provider: UsageLimitsProvider | undefined,
+): Promise<UsageSnapshot | undefined> {
+  if (!provider) return undefined;
+  try {
+    return await provider.getUsageLimits();
+  } catch (err) {
+    ctx.logger.warn(
+      { err: err instanceof Error ? err.message : String(err) },
+      'plugin-derived: usage-limits unavailable, cost floor stays at the flat overage rate',
+    );
+    return undefined;
+  }
 }
 
 /**
@@ -34,10 +74,15 @@ function parseEnvNumber(raw: string | undefined): number | undefined {
  * Independent of the `metering` plugin: derivation reads the host's
  * `kiro.creditsUsed` meta key (always present), not metering's wire output, so
  * load order relative to metering does not matter and no dependsOn is declared.
+ * Both read the `'usage-limits'` capability at startup; the host serves them
+ * one upstream call.
+ *
+ * The cost floor is priced per account (`billing.ts`): individual plans pay
+ * $0.02/credit inside the allowance, credit-pool seats and overage $0.04.
  */
 class DerivedPlugin extends BasePlugin {
   readonly name = 'derived';
-  readonly version = '1.2.0';
+  readonly version = '1.3.0';
 
   async register(ctx: PluginContext): Promise<void> {
     // Range gates live in the derive.ts setters (they return whether the value
@@ -73,6 +118,23 @@ class DerivedPlugin extends BasePlugin {
 
     const includeField = parseEnvBool(ctx.env.KIRO2CLAUDE_DERIVED_INCLUDE_FIELD);
 
+    const provider = ctx.getCapability<UsageLimitsProvider>('usage-limits');
+    let billing = new CreditBilling(await readAccount(ctx, provider), KIRO_OVERAGE_RATE);
+    logBilling(ctx.logger, billing);
+    // 计费窗口重置后重新取一次新窗口的额度;取不到就沿用本地清零后的计数
+    let refreshing = false;
+    const refreshBilling = (): void => {
+      if (refreshing || !provider) return;
+      refreshing = true;
+      void readAccount(ctx, provider)
+        .then((snapshot) => {
+          if (snapshot) billing = new CreditBilling(snapshot, KIRO_OVERAGE_RATE);
+        })
+        .finally(() => {
+          refreshing = false;
+        });
+    };
+
     ctx.registerHook.onUsageFinish((event) => {
       const credits = event.getMeta<number>('kiro.creditsUsed');
       // 用 == null 而非 !credits:credits===0 合法(早断不计费 / 全缓存命中),应推导成零成本形态
@@ -85,9 +147,12 @@ class DerivedPlugin extends BasePlugin {
       // 归一到价格表 key(dot→dash 等)由 deriveKiroUsage → normalizeModelId 负责。
       const model = event.getMeta<string>('kiro.pricedModel') ?? event.model;
 
+      const charge = billing.charge(credits);
+      if (billing.takeWindowRolled()) refreshBilling();
+
       let breakdown: DerivedUsageBreakdown;
       try {
-        breakdown = deriveKiroUsage(model, inputTokens, outputTokens, credits);
+        breakdown = deriveKiroUsage(model, inputTokens, outputTokens, credits, charge);
       } catch (err) {
         ctx.logger.warn(
           { err: err instanceof Error ? err.message : String(err) },

@@ -227,11 +227,30 @@ export interface KiroDerivedMetadata {
   costMultiplier: number;
   derivedStatus: DerivedStatus;
   /**
-   * True when the per-request upstream cost floor (`credits × KIRO_OVERAGE_RATE`)
-   * exceeded `claudeEquivalentCostUsd × multiplier` and was used as `finalCostUsd`.
+   * True when the per-request upstream cost floor (`upstreamCostUsd`) exceeded
+   * `claudeEquivalentCostUsd × multiplier` and was used as `finalCostUsd`.
    * Always false when `multiplier === 0` (explicit free-tier bypass).
    */
   floorApplied: boolean;
+  /**
+   * What upstream charges for this request's credits — the floor. Priced per
+   * account (`billing.ts`): $0.02/credit inside an individual plan's allowance,
+   * $0.04 for a credit-pool seat, overage and unrecognized accounts.
+   */
+  upstreamCostUsd: number;
+  /** `upstreamCostUsd ÷ credits`: the request's average USD per credit. */
+  upstreamCreditRateUsd: number;
+}
+
+/** Upstream cost of one request's credits; see `billing.ts`. */
+export interface UpstreamCharge {
+  usd: number;
+  rateUsd: number;
+}
+
+/** Flat `KIRO_OVERAGE_RATE`: the floor before accounts were priced by subscription. */
+function flatCharge(credits: number): UpstreamCharge {
+  return { usd: credits * KIRO_OVERAGE_RATE, rateUsd: KIRO_OVERAGE_RATE };
 }
 
 /**
@@ -347,13 +366,13 @@ function clamp(n: number, lo: number, hi: number): number {
 }
 
 /**
- * Apply the per-request upstream cost floor: `finalUsd` never falls below
- * `credits × KIRO_OVERAGE_RATE`. Setting `multiplier === 0` is treated as an
+ * Apply the per-request upstream cost floor: `finalUsd` never falls below what
+ * upstream charged (`charge.usd`). Setting `multiplier === 0` is treated as an
  * explicit free-tier bypass (no floor applied).
  */
 function applyFloor(
   claudeUsd: number,
-  credits: number,
+  charge: UpstreamCharge,
 ): {
   finalUsd: number;
   floorApplied: boolean;
@@ -362,22 +381,43 @@ function applyFloor(
     return { finalUsd: 0, floorApplied: false };
   }
   const algoUsd = claudeUsd * _multiplier;
-  const floorUsd = credits * KIRO_OVERAGE_RATE;
-  if (floorUsd > algoUsd) {
-    return { finalUsd: floorUsd, floorApplied: true };
+  if (charge.usd > algoUsd) {
+    return { finalUsd: charge.usd, floorApplied: true };
   }
   return { finalUsd: algoUsd, floorApplied: false };
+}
+
+function costFields(
+  claudeUsd: number,
+  charge: UpstreamCharge,
+): Pick<
+  KiroDerivedMetadata,
+  | 'claudeEquivalentCostUsd'
+  | 'finalCostUsd'
+  | 'costMultiplier'
+  | 'floorApplied'
+  | 'upstreamCostUsd'
+  | 'upstreamCreditRateUsd'
+> {
+  const { finalUsd, floorApplied } = applyFloor(claudeUsd, charge);
+  return {
+    claudeEquivalentCostUsd: claudeUsd,
+    finalCostUsd: finalUsd,
+    costMultiplier: _multiplier,
+    floorApplied,
+    upstreamCostUsd: charge.usd,
+    upstreamCreditRateUsd: charge.rateUsd,
+  };
 }
 
 function passthroughBreakdown(
   inputTokensTotal: number,
   outputTokens: number,
-  credits: number,
+  charge: UpstreamCharge,
   cp: ClaudePrice | undefined,
   status: DerivedStatus,
 ): DerivedUsageBreakdown {
   const claudeUsd = cp == null ? 0 : inputTokensTotal * cp.in + outputTokens * cp.out;
-  const { finalUsd, floorApplied } = applyFloor(claudeUsd, credits);
   return {
     inputTokens: inputTokensTotal,
     cacheCreationInputTokens: 0,
@@ -385,11 +425,8 @@ function passthroughBreakdown(
     derived: {
       inputTokensTotal,
       estimatedCacheHitRatio: 0,
-      claudeEquivalentCostUsd: claudeUsd,
-      finalCostUsd: finalUsd,
-      costMultiplier: _multiplier,
       derivedStatus: status,
-      floorApplied,
+      ...costFields(claudeUsd, charge),
     },
   };
 }
@@ -465,7 +502,8 @@ function gptRates(variant: keyof typeof GPT_RATE_MULTIPLIER): CreditRates {
 }
 
 /**
- * GPT-5.6 系列与 amazon-ergo:由 credits 反演缓存命中,成本仍锚定 credits×0.04。下面以 GPT 的系数说明。
+ * GPT-5.6 系列与 amazon-ergo:由 credits 反演缓存命中,成本仍锚定 credits×0.04(价格参照,不随账号变;
+ * 随账号变的只有成本地板 `charge`)。下面以 GPT 的系数说明。
  *
  * 已知 T = `kiro.inputTokens`(含输出)、v = 可见输出估计、credits;未知命中 C 与隐藏推理 h。
  * 按 h = 0 解:
@@ -490,6 +528,7 @@ function creditAnchoredBreakdown(
   inputTokensTotal: number,
   outputTokens: number,
   credits: number,
+  charge: UpstreamCharge,
 ): DerivedUsageBreakdown {
   const total = Math.max(0, inputTokensTotal);
   const visibleOut = clamp(outputTokens, 0, total);
@@ -502,9 +541,8 @@ function creditAnchoredBreakdown(
   const cacheRead = clamp(Math.round(raw), 0, promptTokens);
 
   const anchoredUsd = credits * KIRO_OVERAGE_RATE;
-  // 复用 applyFloor,与 Claude 路径同一套 floor 语义:μ=0 free-tier 归零;μ<1 时
-  // anchoredUsd×μ 会跌破上游成本地板 credits×0.04,floor 兜住(运营商不亏)。
-  const { finalUsd, floorApplied } = applyFloor(anchoredUsd, credits);
+  // 与 Claude 路径同一套 floor 语义:μ=0 free-tier 归零;anchoredUsd×μ 跌破上游成本
+  // (`charge.usd`)时 floor 兜住(运营商不亏)。
   return {
     inputTokens: total - cacheRead,
     cacheCreationInputTokens: 0,
@@ -512,11 +550,8 @@ function creditAnchoredBreakdown(
     derived: {
       inputTokensTotal: total,
       estimatedCacheHitRatio: total > 0 ? cacheRead / total : 0,
-      claudeEquivalentCostUsd: anchoredUsd,
-      finalCostUsd: finalUsd,
-      costMultiplier: _multiplier,
       derivedStatus: rates.status,
-      floorApplied,
+      ...costFields(anchoredUsd, charge),
     },
   };
 }
@@ -525,11 +560,16 @@ function creditAnchoredBreakdown(
 // Main reverse-engineering function
 // ============================================================================
 
+/**
+ * `charge` = 上游对这一单 credits 的收费(成本地板);缺省按 `KIRO_OVERAGE_RATE` 平价,即识别订阅
+ * 之前的口径。token 反演只看 credits,与它无关。
+ */
 export function deriveKiroUsage(
   model: string,
   inputTokensTotal: number,
   outputTokens: number,
   credits: number,
+  charge: UpstreamCharge = flatCharge(credits),
 ): DerivedUsageBreakdown {
   const normalizedModel = normalizeModelId(model);
 
@@ -538,31 +578,31 @@ export function deriveKiroUsage(
   // 对齐,兼容 provider 前缀 / 空格);normalizeModelId 只服务价格表 key。
   const variant = gptVariant(model);
   if (variant) {
-    return creditAnchoredBreakdown(gptRates(variant), inputTokensTotal, outputTokens, credits);
+    return creditAnchoredBreakdown(
+      gptRates(variant),
+      inputTokensTotal,
+      outputTokens,
+      credits,
+      charge,
+    );
   }
   if (normalizedModel === 'amazon-ergo') {
-    return creditAnchoredBreakdown(ERGO_RATES, inputTokensTotal, outputTokens, credits);
+    return creditAnchoredBreakdown(ERGO_RATES, inputTokensTotal, outputTokens, credits, charge);
   }
 
   const pricing = CLAUDE_MODELS.get(normalizedModel);
 
   if (pricing === undefined) {
-    return passthroughBreakdown(
-      inputTokensTotal,
-      outputTokens,
-      credits,
-      undefined,
-      'unknown_model',
-    );
+    return passthroughBreakdown(inputTokensTotal, outputTokens, charge, undefined, 'unknown_model');
   }
 
   const { price: cp, kiro } = pricing;
   if (inputTokensTotal <= 0) {
-    return passthroughBreakdown(0, outputTokens, credits, cp, 'below_threshold');
+    return passthroughBreakdown(0, outputTokens, charge, cp, 'below_threshold');
   }
 
   if (inputTokensTotal < pricing.cacheThreshold) {
-    return passthroughBreakdown(inputTokensTotal, outputTokens, credits, cp, 'below_threshold');
+    return passthroughBreakdown(inputTokensTotal, outputTokens, charge, cp, 'below_threshold');
   }
 
   // Step 2: invert credits → effective uncached input (in base-price tokens)
@@ -599,15 +639,13 @@ export function deriveKiroUsage(
   const cacheCreation = nonRead - uncached;
 
   // Step 4: cost — using Anthropic public price table, then floor against
-  // upstream cost so finalCostUsd never falls below `credits × KIRO_OVERAGE_RATE`.
+  // upstream cost so finalCostUsd never falls below what upstream charged (`charge`).
   const claudeUsd =
     tierMult *
     (uncached * cp.in +
       cacheCreation * cp.cacheCreation +
       cacheRead * cp.cacheRead +
       outputTokens * cp.out);
-  const { finalUsd, floorApplied } = applyFloor(claudeUsd, credits);
-
   return {
     inputTokens: uncached,
     cacheCreationInputTokens: cacheCreation,
@@ -615,11 +653,8 @@ export function deriveKiroUsage(
     derived: {
       inputTokensTotal,
       estimatedCacheHitRatio: cacheHitRatio,
-      claudeEquivalentCostUsd: claudeUsd,
-      finalCostUsd: finalUsd,
-      costMultiplier: _multiplier,
       derivedStatus: 'ok_derived',
-      floorApplied,
+      ...costFields(claudeUsd, charge),
     },
   };
 }

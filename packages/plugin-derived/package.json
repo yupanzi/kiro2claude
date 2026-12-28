@@ -1,6 +1,6 @@
 {
   "name": "@kiro2claude/plugin-derived",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Reverse-engineer Kiro credit usage into standard Anthropic cache token shape; injects usage.kiro_derived.",
   "private": true,
   "type": "module",

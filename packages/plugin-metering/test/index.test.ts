@@ -1,8 +1,10 @@
 import type {
   PluginContext,
+  PluginLogger,
   UsageFinishEvent,
   UsageFinishHook,
   UsageLimitsProvider,
+  UsageSnapshot,
 } from '@kiro2claude/plugin-api';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetMeteringCounter } from '../src/counter.js';
@@ -25,7 +27,8 @@ const noopLogger = {
 
 function makeCtx(opts: {
   env?: NodeJS.ProcessEnv;
-  snapshot?: { limit: number; current: number };
+  snapshot?: UsageSnapshot;
+  logger?: PluginLogger;
 }): { ctx: PluginContext; getHook: () => UsageFinishHook | undefined } {
   let hook: UsageFinishHook | undefined;
   const usageLimits: UsageLimitsProvider = {
@@ -33,7 +36,7 @@ function makeCtx(opts: {
   };
   const ctx = {
     app: {} as unknown,
-    logger: noopLogger,
+    logger: opts.logger ?? noopLogger,
     env: opts.env ?? {},
     apiKey: 'test',
     registerHook: {
@@ -70,6 +73,41 @@ function makeEvent(credits: number): {
 // ────────────────────────────────────────────────────────────────────────────
 // Wire contract: usage.kiro_metering superset
 // ────────────────────────────────────────────────────────────────────────────
+
+describe('plugin-metering bootstrap', () => {
+  function recordingLogger(): { logger: PluginLogger; lines: Array<[string, string]> } {
+    const lines: Array<[string, string]> = [];
+    const at =
+      (level: string) =>
+      (_obj: object, msg?: string): void => {
+        lines.push([level, msg ?? '']);
+      };
+    return {
+      logger: { info: at('info'), warn: at('warn'), error: at('error'), debug: at('debug') },
+      lines,
+    };
+  }
+
+  it('credit-pool seat without a per-user quota idles with info, not warn', async () => {
+    const { logger, lines } = recordingLogger();
+    const { ctx, getHook } = makeCtx({
+      logger,
+      snapshot: { limit: 0, current: 0, subscription: { kind: 'pooled', overageEnabled: false } },
+    });
+    await meteringPlugin.register(ctx);
+    expect(getHook()).toBeUndefined();
+    expect(lines.some(([level]) => level === 'warn')).toBe(false);
+    expect(lines).toContainEqual(['info', expect.stringContaining('credit-pool seat')]);
+  });
+
+  it('zero limit on a non-pool account still warns', async () => {
+    const { logger, lines } = recordingLogger();
+    const { ctx, getHook } = makeCtx({ logger, snapshot: { limit: 0, current: 0 } });
+    await meteringPlugin.register(ctx);
+    expect(getHook()).toBeUndefined();
+    expect(lines).toContainEqual(['warn', expect.stringContaining('zero limit')]);
+  });
+});
 
 describe('plugin-metering wire injection', () => {
   it('injects usage.kiro_metering with unit + per-request usage + accumulated/limit (no USD)', async () => {

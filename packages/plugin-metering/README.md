@@ -14,7 +14,7 @@ Kiro 上游每次返回原始 credit 数,但没有「已经用了多少 / 还剩
 KIRO2CLAUDE_METERING_DISABLE=true   # 默认启用;设为 true 才关闭
 ```
 
-关闭时 register 立刻 return,不注册 hook,不影响 wire 输出。`usage-limits` capability 不可用、拉 quota 失败或上游返回零 quota 时同样 idle(打 warn)。
+关闭时 register 立刻 return,不注册 hook,不影响 wire 输出。`usage-limits` capability 不可用、拉 quota 失败或上游返回零 quota 时同样 idle(打 warn)。共享额度池(credit sharing)的席位没有本人的额度,也 idle,但只打 info:池的总额不是本人的配额,拿它计量每个人都会按全池去比。
 
 ## wire 输出
 
