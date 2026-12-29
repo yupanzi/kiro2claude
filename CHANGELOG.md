@@ -1,3 +1,15 @@
+# [2.4.0](https://github.com/yupanzi/kiro2claude/compare/v2.3.1...v2.4.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* **kiro:** 账号没有额度查询功能时冷却,不再逐次转发下游的轮询 ([72c8389](https://github.com/yupanzi/kiro2claude/commit/72c83898879f457ea835ec88840b9f5c13c91086))
+
+
+### Features
+
+* **kiro:** /kiro/cli/* 原样返回 kiro-cli 自己收到的额度、profile、模型与 whoami ([4c6f943](https://github.com/yupanzi/kiro2claude/commit/4c6f943647f24c955761688c4919d99cdb1d6593))
+
 ## [2.3.1](https://github.com/yupanzi/kiro2claude/compare/v2.3.0...v2.3.1) (2026-12-29)
 
 
