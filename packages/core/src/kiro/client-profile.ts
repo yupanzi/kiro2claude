@@ -37,7 +37,10 @@ export type UpstreamOperation =
   | 'invokeMcp'
   | 'getFeatureConfiguration'
   | 'listAvailableModels'
-  | 'getUsageLimits';
+  | 'getUsageLimits'
+  /** KAS 的 GetUsageLimits(控制面):kiro-cli `/usage` 命令发的那条,`/kiro/cli/usage` 照它发 */
+  | 'getUsageLimitsKas'
+  | 'getProfile';
 
 /** 一个上游操作的抓包形态。 */
 export interface UpstreamRequestShape {
@@ -161,6 +164,14 @@ const FALLBACK_PROFILE: KiroClientProfile = {
       tag: 'KiroCLI/3.14.0-KAS/0.66.182-os/{platform}-md/appVersion-3.14.0-app/AmazonQ-For-CLI acp-client/kiro-cli',
     }),
     listAvailableModels: fallbackKasRequest('KiroControlPlaneBearerService.ListAvailableModels', {
+      api: 'kirocontrolplanebearer',
+      metrics: 'm/N,E',
+    }),
+    getUsageLimitsKas: fallbackKasRequest('KiroControlPlaneBearerService.GetUsageLimits', {
+      api: 'kirocontrolplanebearer',
+      metrics: 'm/N,E',
+    }),
+    getProfile: fallbackKasRequest('KiroControlPlaneBearerService.GetProfile', {
       api: 'kirocontrolplanebearer',
       metrics: 'm/N,E',
     }),

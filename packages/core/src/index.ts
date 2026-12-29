@@ -16,6 +16,7 @@ import { initGptContextWindow } from './claude/converter.js';
 import { runStartupAutoCapture } from './kiro/auto-capture.js';
 import { runBootstrapLogin } from './kiro/bootstrap-login.js';
 import { verifyInstalledKiroCliVersion } from './kiro/cli-version.js';
+import { kiroCliWhoamiJson } from './kiro/cli-whoami.js';
 import { loadCredentialsFromEnv } from './kiro/credentials-loader.js';
 import { KiroProvider } from './kiro/provider.js';
 import { SingleTokenManager } from './kiro/token-manager.js';
@@ -317,7 +318,14 @@ async function main(): Promise<void> {
 
   await app.register(
     async (instance) => {
-      await registerKiroRoutes(instance, { apiKey, tokenManager });
+      await registerKiroRoutes(instance, {
+        apiKey,
+        tokenManager,
+        cli: {
+          kasPassthrough: (operation, body) => kiroProvider.kasPassthrough(operation, body),
+          whoami: () => kiroCliWhoamiJson(config.kiroCliBin),
+        },
+      });
     },
     { prefix: '/kiro' },
   );

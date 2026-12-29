@@ -335,8 +335,9 @@ const raw = JSON.parse(fs.readFileSync(rawPath, 'utf-8'));
 const isShell = (r) => /^aws-sdk-rust\//.test(r.headers['user-agent'] || '');
 const isKas = (r) => /\bKAS\//.test(r.headers['user-agent'] || '');
 
-// 网关用到的操作 → 取哪条抓包。对话取主会话那条;GetUsageLimits 取 Rust 外壳的 whoami(KAS 也发同名
-// 操作,但在另一个 service 下、响应不带账号 email)。键名同 client-profile.ts 的 UpstreamOperation。
+// 网关用到的操作 → 取哪条抓包。对话取主会话那条;GetUsageLimits 有两条:Rust 外壳 whoami 那条
+// (`/kiro/usage` 用,带账号 email)和 KAS 那条(控制面、不带 email,kiro-cli 的 `/usage` 命令用,
+// `/kiro/cli/usage` 照它发)。键名同 client-profile.ts 的 UpstreamOperation。
 const OPERATIONS = {
   createResponse: (r) => r.op === 'CreateResponse' && r.main,
   generateAssistantResponse: (r) => r.op === 'GenerateAssistantResponse' && r.main,
@@ -344,6 +345,8 @@ const OPERATIONS = {
   getFeatureConfiguration: (r) => r.op === 'GetFeatureConfiguration' && isKas(r),
   listAvailableModels: (r) => r.op === 'ListAvailableModels' && isKas(r),
   getUsageLimits: (r) => r.op === 'GetUsageLimits' && isShell(r),
+  getUsageLimitsKas: (r) => r.op === 'GetUsageLimits' && isKas(r),
+  getProfile: (r) => r.op === 'GetProfile' && isKas(r),
 };
 const picked = {};
 for (const [op, pred] of Object.entries(OPERATIONS)) picked[op] = raw.find(pred);

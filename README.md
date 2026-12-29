@@ -99,7 +99,13 @@ docker logs -f kiro2claude   # 首次启动打出 device flow URL,浏览器完�
 | `POST /openai/v1/responses` | OpenAI Responses(Codex CLI) |
 | `POST /openai/v1/alpha/search` | Codex 的 standalone web search |
 | `/api/{claude,openai}/v1/*` | 同上,`usage` 不含插件扩展字段 |
-| `GET /kiro/usage` | Kiro 额度查询 |
+| `GET /kiro/usage` | Kiro 额度查询;共享额度池席位带全池总额与已用(`POOLED` 项)。去掉身份信息与上游内部类型名 |
+| `GET /kiro/cli/usage` | 原样返回 kiro-cli `/usage` 命令收到的 JSON(本人用量、个人上限 `individualLimitStatus`,不含池总额) |
+| `GET /kiro/cli/profile` | 原样返回 kiro-cli 拉的 profile(上游 GetProfile) |
+| `GET /kiro/cli/models` | 原样返回 kiro-cli 拉的账号可用模型(倍率、上下文、参数 schema);`?nextToken=` 翻页 |
+| `GET /kiro/cli/whoami` | `kiro-cli whoami --format json` 输出的那行 JSON(本地命令，不发上游) |
+
+`/kiro/*` 都要 API key。`/kiro/cli/*` 的请求与 kiro-cli 自己发的同一条一致(地址、头与头序、body 键序取抓包),成功时**原样**返回上游响应体，不做中性化(会带 `userInfo` 等后端字段);失败与 `/kiro/usage` 一样只回中性文案。
 
 HTTP 压缩只在客户端协商时生效,覆盖 Claude / OpenAI 端点:请求体可带一层 `Content-Encoding: gzip / br / deflate / zstd`(解不开 → 400;其它 coding 或多层 → 415 + `Accept-Encoding`);非流式响应按 `Accept-Encoding` 压缩;SSE 不压缩。
 

@@ -66,6 +66,7 @@ packages/core/src/
 | 重试头 | `applyRetryHeaders`(格式,`kiro/retry-executor.ts`)+ `RETRY_HEADERS`(各操作,`kiro/operation-request.ts`);守卫 `test/kiro/{retry-headers,wire-order}.test.ts`;PITFALLS「重试头」 |
 | plugin 注入 `usage` / `kiro.*` meta 键 | `event.addExtension` / `overrideStandardField`;meta 键**同改三处**:`buildKiroUsageFinishEvent`、`plugin-api/src/types.ts` `getMeta`、PLUGIN-DEVELOPMENT「Meta 键」,守卫 `test/static/usage-meta-contract.test.ts` |
 | 上游已扣费但没记账 | `isMeteringLost`,估规模前读其头注释的口径偏差 |
+| `/kiro/cli/*`(照 kiro-cli 发同一条只读请求、原样返回) | `routes/kiro.ts` + `KiroProvider.kasPassthrough`;操作 `getUsageLimitsKas` / `getProfile` / `listAvailableModels` 的头取 fixture、键序见 `WIRE_MEMBERS`;whoami 是本地命令(`kiro/cli-whoami.ts`) |
 | 账号没有某项上游功能(403 `FEATURE_NOT_SUPPORTED`,如池里没分到席位) | `kiro/denial-cooldown.ts`:只管 GetUsageLimits,冷却期内不发上游;对话不冷却,理由见 PITFALLS「账号没有这项功能」 |
 | 账号按人订阅还是共享额度池 / 一个 credit 多少钱 | 识别只认上游字段:`kiro/usage-snapshot.ts`(响应形状见 `kiro/model/usage-limits.ts` 头注释);定价只在 `plugin-derived/src/billing.ts`,只作用于成本地板 |
 | 上游「说完了」还是「说到一半」 | `metadataEvent` 出现过 = 唯一信号(`kiro/model/events/base.ts`);**别用它的 `stopReason`** |
@@ -106,6 +107,7 @@ packages/core/src/
 ### 响应文案中性化
 
 - 日志可用 `upstream` / `Kiro`;响应 body 只说 `service`;绝不把 `err.message` 或上游 body 拼进响应;新增 mapper case **必须**加 leak-detection 断言
+- 唯一例外:`/kiro/cli/*` 成功时原样返回上游响应体(运维工具，按 API key 鉴权);它们失败时照样只回中性文案。`/kiro/usage` 仍去掉 `userInfo` 与 `__type`
 - 同一底线管提交历史,禁写字段见 `CONTRIBUTING.md`「脱敏」
 
 ### 日志(`test/static/` 守卫钉住,理由见 PITFALLS「日志四条守卫的理由」)

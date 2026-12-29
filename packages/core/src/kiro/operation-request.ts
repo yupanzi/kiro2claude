@@ -32,6 +32,9 @@ export const RETRY_HEADERS: Readonly<Record<UpstreamOperation, RetryHeaderOption
   getFeatureConfiguration: { kiroAttemptHeader: false, maxAttempts: 1 },
   listAvailableModels: { kiroAttemptHeader: false },
   getUsageLimits: { kiroAttemptHeader: false },
+  // kiro-cli 的 `/usage` 命令发 `max=3`;KAS 启动时后台那条是 `max=1`,网关照命令那条
+  getUsageLimitsKas: { kiroAttemptHeader: false },
+  getProfile: { kiroAttemptHeader: false, maxAttempts: 2 },
 };
 
 /**

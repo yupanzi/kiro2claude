@@ -89,6 +89,28 @@
       },
       "urlPath": "/"
     },
+    "getProfile": {
+      "headerOrder": [
+        "content-type",
+        "x-amz-target",
+        "content-length",
+        "x-amz-user-agent",
+        "user-agent",
+        "host",
+        "amz-sdk-invocation-id",
+        "amz-sdk-request",
+        "Authorization",
+        "Connection"
+      ],
+      "headers": {
+        "connection": "keep-alive",
+        "content-type": "application/x-amz-json-1.0",
+        "user-agent": "aws-sdk-js/1.0.0 ua/2.1 os/{jsOs} lang/js md/nodejs#22.23.4 api/kirocontrolplanebearer#1.0.0 m/N,E KiroCLI/3.14.0 KAS/0.66.182 os/{platform} md/appVersion-3.14.0 app/AmazonQ-For-CLI acp-client/kiro-cli",
+        "x-amz-target": "KiroControlPlaneBearerService.GetProfile",
+        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroCLI/3.14.0 KAS/0.66.182 os/{platform} md/appVersion-3.14.0 app/AmazonQ-For-CLI acp-client/kiro-cli"
+      },
+      "urlPath": "/"
+    },
     "getUsageLimits": {
       "headerOrder": [
         "content-type",
@@ -112,6 +134,28 @@
         "x-amz-target": "AmazonCodeWhispererService.GetUsageLimits",
         "x-amz-user-agent": "aws-sdk-rust/1.6.0 ua/2.1 api/codewhispererruntime/0.1.19636 os/{os} lang/rust/1.94.1 m/F app/AmazonQ-For-CLI",
         "x-amzn-codewhisperer-optout": "true"
+      },
+      "urlPath": "/"
+    },
+    "getUsageLimitsKas": {
+      "headerOrder": [
+        "content-type",
+        "x-amz-target",
+        "content-length",
+        "x-amz-user-agent",
+        "user-agent",
+        "host",
+        "amz-sdk-invocation-id",
+        "amz-sdk-request",
+        "Authorization",
+        "Connection"
+      ],
+      "headers": {
+        "connection": "keep-alive",
+        "content-type": "application/x-amz-json-1.0",
+        "user-agent": "aws-sdk-js/1.0.0 ua/2.1 os/{jsOs} lang/js md/nodejs#22.23.4 api/kirocontrolplanebearer#1.0.0 m/N,E KiroCLI/3.14.0 KAS/0.66.182 os/{platform} md/appVersion-3.14.0 app/AmazonQ-For-CLI acp-client/kiro-cli",
+        "x-amz-target": "KiroControlPlaneBearerService.GetUsageLimits",
+        "x-amz-user-agent": "aws-sdk-js/1.0.0 KiroCLI/3.14.0 KAS/0.66.182 os/{platform} md/appVersion-3.14.0 app/AmazonQ-For-CLI acp-client/kiro-cli"
       },
       "urlPath": "/"
     },
@@ -296,6 +340,23 @@
       "method": "POST",
       "operation": "getUsageLimits",
       "url": "/?profileArn=arn%3Aaws%3Acodewhisperer%3Aus-east-1%3A000000000000%3Aprofile%2FREDACTED&origin=KIRO_CLI&isEmailRequired=true"
+    },
+    {
+      "body": {
+        "origin": "KIRO_CLI",
+        "profileArn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/REDACTED"
+      },
+      "method": "POST",
+      "operation": "getUsageLimitsKas",
+      "url": "/"
+    },
+    {
+      "body": {
+        "profileArn": "arn:aws:codewhisperer:us-east-1:000000000000:profile/REDACTED"
+      },
+      "method": "POST",
+      "operation": "getProfile",
+      "url": "/"
     }
   ]
 }

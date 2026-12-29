@@ -7,8 +7,9 @@
  * 请求(kiro-cli 被拒一次就停)。所以被拒后冷却:冷却期内直接抛与上游被拒时同形的错误、不发上游,下游看到
  * 的状态与正文都不变;冷却过了放一次过去探,仍被拒就加倍冷却(封顶),成功即恢复。状态只在进程内,重启清零。
  *
- * 只用在 GetUsageLimits:它没有请求级参数,被拒只能是账号级的。对话请求收到同名的拒绝,可能只是针对那次
- * 请求里的某个功能,拿它停掉整个账号的对话会误伤,所以对话不走这里。
+ * 只用在账号级的只读查询(GetUsageLimits 两条、`/kiro/cli/*` 的 GetProfile / ListAvailableModels):它们
+ * 没有决定功能的请求级参数,被拒只能是账号级的。对话请求收到同名的拒绝,可能只是针对那次请求里的某个
+ * 功能,拿它停掉整个账号的对话会误伤,所以对话不走这里。每个操作各自冷却。
  */
 
 import { getLogger } from '../shared/logger.js';
@@ -30,11 +31,11 @@ export function declaresFeatureNotSupported(body: string | undefined): boolean {
   }
 }
 
-export interface DenialCooldownOptions<T> {
+export interface DenialCooldownOptions<A extends unknown[], T> {
   /** 日志里的操作名。 */
   operation: string;
   /** 发上游的那次调用。 */
-  call: () => Promise<T>;
+  call: (...args: A) => Promise<T>;
   /** 这次失败若是「账号没有这项功能」,返回要留到冷却期里复用的上游错误体;否则 undefined(照常抛出)。 */
   deniedBody: (err: unknown) => string | undefined;
   /** 冷却期内代替上游抛出的错误:要与上游被拒时同形,下游看到的才不变。 */
@@ -42,17 +43,19 @@ export interface DenialCooldownOptions<T> {
   now?: () => number;
 }
 
-/** 包一层冷却:返回的函数在冷却期内不调 `call`,直接抛 `blockedError`。 */
-export function withDenialCooldown<T>(opts: DenialCooldownOptions<T>): () => Promise<T> {
+/** 包一层冷却:返回的函数在冷却期内不调 `call`,直接抛 `blockedError`。参数原样转给 `call`。 */
+export function withDenialCooldown<A extends unknown[], T>(
+  opts: DenialCooldownOptions<A, T>,
+): (...args: A) => Promise<T> {
   const now = opts.now ?? Date.now;
   let until = 0;
   let cooldownMs = 0;
   let body = '';
 
-  return async () => {
+  return async (...args: A) => {
     if (now() < until) throw opts.blockedError(body);
     try {
-      const value = await opts.call();
+      const value = await opts.call(...args);
       if (cooldownMs > 0) {
         getLogger().info({ msg: 'upstream feature available again', operation: opts.operation });
         until = 0;

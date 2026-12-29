@@ -231,6 +231,7 @@ kiro-cli 的 GAR:503 共 3 次(同一 invocation-id、attempt 递增、抖动退
 - 交互与非交互是两种客户端身份(`origin` `KIRO_CLI` / `AI_EDITOR`,归因头与 UA 末尾的 `acp-client/…` 也不同),上游按 origin 注入不同系统前缀、各自缓存;网关流量是交互式 agent,对齐交互身份。
 - 抓包:`scripts/capture-kiro-cli.sh` 跑交互式 TUI 两轮(mock 不给开关 → GAR,给开关 → CreateResponse),缺任一操作不写 fixture。会话标题请求(`agentMode: session-title`)形态不同,不能当样本。别用 `KIRO_KAS_SERVER_PATH` 包装器(录出的 UA 是 `KAS/unknown`)。
 - OIDC 刷新不在 fixture 里:Rust 外壳的 OIDC 客户端不认 endpoint settings 与 `AWS_ENDPOINT_URL*`,只能 TLS 中间人抓(`test/manual/oidc-refresh-capture.sh`)。形态写死在 `client-profile.ts` 的 `OIDC_REFRESH_REQUEST`,升 kiro-cli 时对照一遍。漏给 UA 时 axios 会补 `axios/x.y` 与默认 `accept` / `accept-encoding`,一眼露馅。
+- **GetUsageLimits 有两条**:Rust 外壳那条(`AmazonCodeWhispererService`,codewhisperer 主机,带 `isEmailRequired`,`/kiro/usage` 用;池席位多一项 `POOLED` = 全池总额)与 KAS 那条(`KiroControlPlaneBearerService`,management 主机,kiro-cli 的 `/usage` 命令用,`/kiro/cli/usage` 照它发)。KAS 那条只有本人一项，带 `individualLimitStatus`,没设个人上限时 `usageLimit` 是占位值 999999;`/usage` 命令发 `amz-sdk-request: max=3`,KAS 启动时后台那条是 `max=1`,网关照命令那条。
 - Rust 外壳的操作(GetUsageLimits、OIDC 刷新)不发 `Connection`,而 Node 会自补 `keep-alive`,所以抓包无此头时 `wireTransport` 会 `removeHeader`。守卫 `test/kiro/wire-order.test.ts` 用真实 socket 逐操作比对头名。
 
 ### 重试头的调用点

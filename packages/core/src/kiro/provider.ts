@@ -27,11 +27,13 @@ import axios, { type AxiosInstance, type AxiosResponse } from 'axios';
 import { v4 as uuidv4 } from 'uuid';
 
 import { getLogger } from '../shared/logger.js';
+import { extractRetryAfter } from '../shared/retry-after.js';
 import type { AccountCache } from './account-cache.js';
 import { availableModelsCache } from './available-models.js';
 import { getKiroClientProfile } from './client-profile.js';
 import { normalizeCreateResponseError } from './create-response/errors.js';
 import { toCreateResponseRequest } from './create-response/request.js';
+import { declaresFeatureNotSupported, withDenialCooldown } from './denial-cooldown.js';
 import { effectiveMainAgentMode, FeatureConfigService } from './feature-config.js';
 import type { KiroCredentials } from './model/credentials.js';
 import { credentialEffectiveApiRegion } from './model/credentials.js';
@@ -49,7 +51,7 @@ import {
   type RetryableRequest,
   RetryExecutor,
 } from './retry-executor.js';
-import type { CallContext, SingleTokenManager } from './token-manager.js';
+import { type CallContext, KiroHttpError, type SingleTokenManager } from './token-manager.js';
 import { orderMembers, WIRE_MEMBERS } from './wire-order.js';
 
 /**
@@ -69,6 +71,24 @@ const FEATURE_CONFIG_TIMEOUT_MS = 5_000;
 const LIST_MODELS_MAX_PAGES = 10;
 const LIST_MODELS_TIMEOUT_MS = 30_000;
 
+/**
+ * `/kiro/cli/*` 原样转发的 KAS 控制面只读操作:kiro-cli 自己发的同一条请求(`/usage` 命令、启动时拉
+ * profile 与模型列表)。
+ */
+export type KasPassthroughOperation = 'getUsageLimitsKas' | 'getProfile' | 'listAvailableModels';
+
+/** `/kiro/cli/*` 单次上游调用的超时。 */
+const KAS_PASSTHROUGH_TIMEOUT_MS = 30_000;
+
+/** 非 2xx 时 `KiroHttpError` 的内部文案(只进日志;下游文案由路由中性化)。 */
+function passthroughErrorMessage(status: number): string {
+  if (status === 401) return 'Authentication failed, token invalid or expired';
+  if (status === 403) return 'Insufficient permissions for the upstream query';
+  if (status === 429) return 'Rate limited';
+  if (status >= 500 && status < 600) return 'Server error, AWS service temporarily unavailable';
+  return 'Upstream query failed';
+}
+
 export class KiroProvider {
   private tokenManager: SingleTokenManager;
   /** 共享 HTTP 客户端 */
@@ -79,6 +99,8 @@ export class KiroProvider {
   private features: FeatureConfigService;
   /** 账号可用的上游模型,`/models` 据此取交集 */
   private models: AccountCache<ReadonlySet<string>>;
+  /** `/kiro/cli/*` 的上游调用,每个操作各自一份拒绝冷却(`denial-cooldown.ts`) */
+  private passthrough: Record<KasPassthroughOperation, (body: object) => Promise<string>>;
 
   constructor(tokenManager: SingleTokenManager) {
     this.tokenManager = tokenManager;
@@ -89,6 +111,33 @@ export class KiroProvider {
     this.executor = new RetryExecutor(tokenManager, this.client);
     this.features = new FeatureConfigService(() => this.fetchFeatureConfiguration());
     this.models = availableModelsCache(() => this.fetchAvailableModels());
+    const withCooldown = (operation: KasPassthroughOperation) =>
+      withDenialCooldown({
+        operation,
+        call: (body: object) => this.postRaw(operation, body),
+        deniedBody: (err) =>
+          err instanceof KiroHttpError &&
+          err.status === 403 &&
+          declaresFeatureNotSupported(err.upstreamBody)
+            ? (err.upstreamBody ?? '')
+            : undefined,
+        blockedError: (body) =>
+          new KiroHttpError(403, passthroughErrorMessage(403), body, undefined, true),
+      });
+    this.passthrough = {
+      getUsageLimitsKas: withCooldown('getUsageLimitsKas'),
+      getProfile: withCooldown('getProfile'),
+      listAvailableModels: withCooldown('listAvailableModels'),
+    };
+  }
+
+  /**
+   * `/kiro/cli/*`:照 kiro-cli 发同一条 KAS 控制面请求(路径、头与头序取抓包,body 键序照 schema),
+   * 2xx 原样返回上游响应体原文;非 2xx 抛 `KiroHttpError`,下游文案由路由中性化。`body` 不含 profileArn,
+   * 这里按凭据补上。
+   */
+  async kasPassthrough(operation: KasPassthroughOperation, body: object): Promise<string> {
+    return await this.passthrough[operation](body);
   }
 
   /** host header(按凭据 region 动态构造);`management` = KAS 控制面 */
@@ -253,6 +302,39 @@ export class KiroProvider {
     });
     if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
     return response.data;
+  }
+
+  /** `kasPassthrough` 的单发:不重试、不解析响应体。 */
+  private async postRaw(operation: KasPassthroughOperation, body: object): Promise<string> {
+    const context = await this.tokenManager.acquireContext();
+    const host = this.buildHost(context.credentials, 'management');
+    const { url, headers, transport } = operationRequest(operation, host, context.token);
+    applyRetryHeaders(headers, uuidv4(), 1, RETRY_HEADERS[operation]);
+    const wireBody = withProfileArn(body, context.credentials.profileArn, WIRE_MEMBERS[operation]);
+    const response = await this.client.post(url, JSON.stringify(wireBody), {
+      headers,
+      timeout: KAS_PASSTHROUGH_TIMEOUT_MS,
+      validateStatus: () => true,
+      transport,
+      responseType: 'text',
+      transformResponse: [(data: unknown) => data],
+    });
+    const text = typeof response.data === 'string' ? response.data : String(response.data ?? '');
+    if (response.status >= 200 && response.status < 300) return text;
+    const retryAfter = extractRetryAfter(response.headers);
+    getLogger().error({
+      msg: 'upstream http error',
+      endpoint: operation,
+      upstream_status: response.status,
+      upstream_body: text,
+      upstream_retry_after: retryAfter,
+    });
+    throw new KiroHttpError(
+      response.status,
+      passthroughErrorMessage(response.status),
+      text,
+      retryAfter,
+    );
   }
 
   /** MCP API（invokeMcp）的 RetryableRequest */

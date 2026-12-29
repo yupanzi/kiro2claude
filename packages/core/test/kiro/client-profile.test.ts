@@ -28,6 +28,8 @@ const KAS_OPERATIONS: UpstreamOperation[] = [
   'invokeMcp',
   'getFeatureConfiguration',
   'listAvailableModels',
+  'getUsageLimitsKas',
+  'getProfile',
 ];
 const CONVERSATION_OPERATIONS: UpstreamOperation[] = [
   'createResponse',
@@ -92,6 +94,8 @@ describe('getKiroClientProfile', () => {
       getFeatureConfiguration: 'KiroRuntimeService.GetFeatureConfiguration',
       listAvailableModels: 'KiroControlPlaneBearerService.ListAvailableModels',
       getUsageLimits: 'AmazonCodeWhispererService.GetUsageLimits',
+      getUsageLimitsKas: 'KiroControlPlaneBearerService.GetUsageLimits',
+      getProfile: 'KiroControlPlaneBearerService.GetProfile',
     });
 
     // 归因头只有 GAR 带;KAS 不发 accept
