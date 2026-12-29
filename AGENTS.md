@@ -66,6 +66,7 @@ packages/core/src/
 | 重试头 | `applyRetryHeaders`(格式,`kiro/retry-executor.ts`)+ `RETRY_HEADERS`(各操作,`kiro/operation-request.ts`);守卫 `test/kiro/{retry-headers,wire-order}.test.ts`;PITFALLS「重试头」 |
 | plugin 注入 `usage` / `kiro.*` meta 键 | `event.addExtension` / `overrideStandardField`;meta 键**同改三处**:`buildKiroUsageFinishEvent`、`plugin-api/src/types.ts` `getMeta`、PLUGIN-DEVELOPMENT「Meta 键」,守卫 `test/static/usage-meta-contract.test.ts` |
 | 上游已扣费但没记账 | `isMeteringLost`,估规模前读其头注释的口径偏差 |
+| 账号没有某项上游功能(403 `FEATURE_NOT_SUPPORTED`,如池里没分到席位) | `kiro/denial-cooldown.ts`:只管 GetUsageLimits,冷却期内不发上游;对话不冷却,理由见 PITFALLS「账号没有这项功能」 |
 | 账号按人订阅还是共享额度池 / 一个 credit 多少钱 | 识别只认上游字段:`kiro/usage-snapshot.ts`(响应形状见 `kiro/model/usage-limits.ts` 头注释);定价只在 `plugin-derived/src/billing.ts`,只作用于成本地板 |
 | 上游「说完了」还是「说到一半」 | `metadataEvent` 出现过 = 唯一信号(`kiro/model/events/base.ts`);**别用它的 `stopReason`** |
 | 流里有没有真实内容 / tool_use 没发完 | `computeHasContent`;`hasIncompleteToolUse()`,别退回 `stop_reason === 'tool_use'` |

@@ -187,6 +187,14 @@ Kiro usage 不给缓存字段,折扣只落在 credits 上:`credits = 倍率 × [
 
 所以 429 只认声明的额度 reason(`USAGE_LIMIT_REASONS`)、不扫 prose:误判会把可重试的限流变成硬停。下游 402 `billing_error`(SDK 不重试),日志 `quota_reason` 记上游 reason。流中途的 `ThrottlingException` 帧不看 reason,仍按可重试 503;客户端重发后会在建流前拿到 402 / 429。守卫另有 `test/kiro/retry-executor-429.test.ts`。
 
+### 账号没有这项功能:额度查询被拒后冷却
+
+2026-12 实测:共享额度池里没分到席位(控制台 Awaiting seat)的账号,GetUsageLimits 每次都回 403 `AccessDeniedException`、`reason: FEATURE_NOT_SUPPORTED`。下游轮询 `/kiro/usage` 失败后约 9 秒就重试,网关逐次转发,上游收到一长串 kiro-cli 不会发出的重复失败请求(kiro-cli 被拒一次就停)。
+
+所以 `getUsageLimits` 收到这个 reason 后冷却(`kiro/denial-cooldown.ts`):5 分钟内不发上游,直接回与上游被拒时同形的错误,下游看到的状态与正文都不变(仍是 502);到期放一次探测,仍被拒就加倍,封顶 30 分钟;成功即恢复,重启容器清零。冷却期内的 `/kiro/usage` 失败只记 info。
+
+只认 `reason` 字段,不搜正文;别的 403(token 失效等)照旧每次都发。**对话不走冷却**:GetUsageLimits 没有请求级参数,被拒只能是账号级的;对话请求收到同名拒绝,可能只针对那次请求里的某个功能,拿它停掉整个账号的对话会误伤。没席位的账号发对话会收到什么还没实测过。守卫 `test/kiro/{denial-cooldown,usage-limits-denial,usage-router}.test.ts`。
+
 ## 日志四条守卫的理由
 
 部署形态是多容器同机 + 高频健康检查,日志既是排障依据也是磁盘成本。

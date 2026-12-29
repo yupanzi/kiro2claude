@@ -37,7 +37,12 @@ export async function registerKiroRoutes(
       reply.send(safe);
     } catch (e) {
       const internalMsg = e instanceof Error ? e.message : String(e);
-      log.error({ msg: '/kiro/usage failed', error: internalMsg });
+      if (e instanceof KiroHttpError && e.skippedUpstream) {
+        // 冷却期内网关替上游回的错误(denial-cooldown.ts):没有发上游,不是一次新故障
+        log.info({ msg: '/kiro/usage failed (upstream paused after denial)', error: internalMsg });
+      } else {
+        log.error({ msg: '/kiro/usage failed', error: internalMsg });
+      }
 
       // Neutral "service" messaging; 401/403 → 502 so clients don't blame their own API key.
       const { status, message } = translateUsageError(e);

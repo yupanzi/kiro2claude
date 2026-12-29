@@ -10,6 +10,7 @@ import type { Config } from '../model/config.js';
 import { getLogger, logger } from '../shared/logger.js';
 import { extractRetryAfter } from '../shared/retry-after.js';
 import { getKiroClientProfile, OIDC_REFRESH_REQUEST, renderUaTemplate } from './client-profile.js';
+import { declaresFeatureNotSupported, withDenialCooldown } from './denial-cooldown.js';
 import type { KiroCredentials } from './model/credentials.js';
 import {
   credentialEffectiveApiRegion,
@@ -79,6 +80,8 @@ export class RefreshTokenInvalidError extends Error {
  * 源头不污染:`.message` 是固定字符串(如 "Rate limited"),**不**拼上游 body;上游原文走
  * `upstreamBody`(只给 logger,绝不进 wire-format response),`Retry-After` 走 `retryAfter`(原样透传)。
  * RequestId 等敏感字段从一开始就不进暴露路径,error mapper 不必反清洗。
+ *
+ * `skippedUpstream`:这次没有发上游,是冷却期里网关替上游回的同一个错误(`denial-cooldown.ts`),日志据此降级。
  */
 export class KiroHttpError extends Error {
   constructor(
@@ -88,6 +91,8 @@ export class KiroHttpError extends Error {
     public readonly upstreamBody?: string,
     /** 上游 `Retry-After` 响应头原文（delta-seconds 或 HTTP-date，原样透传） */
     public readonly retryAfter?: string,
+    /** 没发上游:冷却期内由网关替上游回的错误 */
+    public readonly skippedUpstream = false,
   ) {
     super(message);
     this.name = 'KiroHttpError';
@@ -245,6 +250,8 @@ export async function refreshToken(
  *
  * `isEmailRequired=true` 让上游在 userInfo 里返回真实邮箱;不设时 userInfo.email 一律为 null。
  */
+const USAGE_LIMITS_FORBIDDEN_MESSAGE = 'Insufficient permissions to fetch usage limits';
+
 export async function getUsageLimits(
   credentials: KiroCredentials,
   config: Config,
@@ -286,7 +293,7 @@ export async function getUsageLimits(
       status === 401
         ? 'Authentication failed, token invalid or expired'
         : status === 403
-          ? 'Insufficient permissions to fetch usage limits'
+          ? USAGE_LIMITS_FORBIDDEN_MESSAGE
           : status === 429
             ? 'Rate limited'
             : status >= 500 && status < 600
@@ -349,12 +356,29 @@ export class SingleTokenManager {
   private _credentials: KiroCredentials;
   private _source: SqliteCredentialSource;
   private _refreshLock: AsyncMutex;
+  private readonly _usageLimits: () => Promise<UsageLimitsResponse>;
 
   constructor(config: Config, credentials: KiroCredentials, source: SqliteCredentialSource) {
     this._config = config;
     this._credentials = { ...credentials };
     this._source = source;
     this._refreshLock = new AsyncMutex();
+    // 账号没有额度查询功能(如共享额度池里没分到席位)时冷却,别让下游的轮询逐次打到上游
+    this._usageLimits = withDenialCooldown({
+      operation: 'getUsageLimits',
+      call: async () => {
+        const ctx = await this.acquireContext();
+        return await getUsageLimits(ctx.credentials, this._config, ctx.token);
+      },
+      deniedBody: (err) =>
+        err instanceof KiroHttpError &&
+        err.status === 403 &&
+        declaresFeatureNotSupported(err.upstreamBody)
+          ? (err.upstreamBody ?? '')
+          : undefined,
+      blockedError: (body) =>
+        new KiroHttpError(403, USAGE_LIMITS_FORBIDDEN_MESSAGE, body, undefined, true),
+    });
   }
 
   /** 拿到 Config 引用 */
@@ -417,10 +441,12 @@ export class SingleTokenManager {
     log.info({ msg: 'token force-refreshed', duration_ms: Date.now() - start });
   }
 
-  /** 拉取当前凭据的使用额度:先确保 token 新鲜,上游响应原样返回。 */
+  /**
+   * 拉取当前凭据的使用额度:先确保 token 新鲜,上游响应原样返回。上游说过这个账号没有这项功能
+   * (403 FEATURE_NOT_SUPPORTED)时,冷却期内不发上游,直接抛同样的错误(`denial-cooldown.ts`)。
+   */
   async getUsageLimits(): Promise<UsageLimitsResponse> {
-    const ctx = await this.acquireContext();
-    return await getUsageLimits(ctx.credentials, this._config, ctx.token);
+    return await this._usageLimits();
   }
 
   // ========================================================================

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UsageLimitsResponse } from '../../src/kiro/model/usage-limits.js';
 import { KiroHttpError, type SingleTokenManager } from '../../src/kiro/token-manager.js';
 import { registerKiroRoutes } from '../../src/routes/kiro.js';
+import { logger } from '../../src/shared/logger.js';
 
 /**
  * A stub SingleTokenManager that only needs the `getUsageLimits` method.
@@ -145,6 +146,51 @@ describe('GET /kiro/usage', () => {
     expect(response.statusCode).toBe(502);
     const body = response.json() as { error: { message: string } };
     expect(body.error.message).toMatch(/not your API key/i);
+  });
+
+  it('403 served from the denial cooldown: same response as a real 403, logged info not error', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const info = vi.spyOn(logger, 'info');
+    const real = await buildApp(
+      makeStubTokenManager(async () => {
+        throw new KiroHttpError(403, 'Insufficient permissions to fetch usage limits');
+      }),
+    );
+    const realResponse = await real.inject({
+      method: 'GET',
+      url: '/kiro/usage',
+      headers: { 'x-api-key': API_KEY },
+    });
+    await real.close();
+    // 反向守卫:真的上游 403 仍记 error
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ msg: '/kiro/usage failed' }));
+    error.mockClear();
+
+    app = await buildApp(
+      makeStubTokenManager(async () => {
+        throw new KiroHttpError(
+          403,
+          'Insufficient permissions to fetch usage limits',
+          '{}',
+          undefined,
+          true,
+        );
+      }),
+    );
+    const response = await app.inject({
+      method: 'GET',
+      url: '/kiro/usage',
+      headers: { 'x-api-key': API_KEY },
+    });
+
+    expect(response.statusCode).toBe(realResponse.statusCode);
+    expect(response.json()).toEqual(realResponse.json());
+    expect(error).not.toHaveBeenCalledWith(expect.objectContaining({ msg: '/kiro/usage failed' }));
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ msg: '/kiro/usage failed (upstream paused after denial)' }),
+    );
+    error.mockRestore();
+    info.mockRestore();
   });
 
   it('forwards upstream 429 with neutral rate-limit message', async () => {
