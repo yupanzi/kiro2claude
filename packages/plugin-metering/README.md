@@ -14,7 +14,7 @@ Kiro 上游每次返回原始 credit 数,但没有「已经用了多少 / 还剩
 KIRO2CLAUDE_METERING_DISABLE=true   # 默认启用;设为 true 才关闭
 ```
 
-关闭时 register 立刻 return,不注册 hook,不影响 wire 输出。`usage-limits` capability 不可用、拉 quota 失败或上游返回零 quota 时同样 idle(打 warn)。共享额度池(credit sharing)的席位没有本人的额度,也 idle,但只打 info:池的总额不是本人的配额,拿它计量每个人都会按全池去比。
+关闭时 register 立刻 return,不注册 hook,不影响 wire 输出。
 
 ## wire 输出
 
@@ -30,11 +30,21 @@ KIRO2CLAUDE_METERING_DISABLE=true   # 默认启用;设为 true 才关闭
       "unitPlural": "credits",
       "usage": 0.737,          // 本次请求消耗的 credits
       "accumulated": 12.5,     // 本计费周期累计 credits(启动时取上游已用量快照,之后逐请求累加)
-      "limit": 20000           // plan 配额 (credits)
+      "limit": 20000           // 本账号自己的配额 (credits)
     }
   }
 }
 ```
+
+`usage` 取自上游每次请求的计量帧,与额度无关,只要上游给了就注入。`accumulated` / `limit` 依赖启动时的额度快照,按账号不同:
+
+| 账号 | 注入的字段 |
+|---|---|
+| 按人订阅;共享额度池(credit sharing)里设了个人上限的席位 | `usage` + `accumulated` + `limit` |
+| 共享额度池里没设个人上限的席位 | `usage` + `accumulated`,没有 `limit`:池的总额不是本人的配额,拿它当 limit 每个人都会按全池去比 |
+| 启动时没拿到额度快照(`usage-limits` capability 不可用、上游报错) | 只有 `usage`,没有累计基线(打 warn) |
+
+额度快照只在启动时读一次:在控制台给池席位新设或改了个人上限,重启容器后 `limit` 才会变。
 
 需要金额时设 `KIRO2CLAUDE_DERIVED_INCLUDE_FIELD=true`,读 `usage.kiro_derived.finalCostUsd`。
 

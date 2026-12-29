@@ -3,8 +3,10 @@
  *
  * Tracks cumulative Kiro credit usage across requests. The counter is
  * initialized by `index.ts` at register time (default-on; skipped when
- * `KIRO2CLAUDE_METERING_DISABLE=true` or no upstream quota). Until then the
- * module is inert and all public functions return `undefined`.
+ * `KIRO2CLAUDE_METERING_DISABLE=true` or the upstream quota snapshot is
+ * unavailable). Until then the module is inert and all public functions
+ * return `undefined`. An account without its own quota (credit-pool seat
+ * without a per-user limit) still accumulates; it just has no `limit`.
  *
  * This plugin only *measures* credits — it does not price them. USD cost
  * derivation is a separate pricing plugin's job (it reads the same
@@ -33,8 +35,11 @@ import { Decimal } from 'decimal.js';
 export interface MeteringResult {
   /** Cumulative usage after this request (credits). */
   accumulated: number;
-  /** Plan usage limit (credits). */
-  limit: number;
+  /**
+   * The account's own usage limit (credits). Absent when it has none — a
+   * credit-pool seat without a per-user limit draws on the shared pool.
+   */
+  limit?: number;
 }
 
 // ============================================================================
@@ -50,9 +55,9 @@ export interface MeteringResult {
  */
 export class MeteringCounter {
   private _accumulated: Decimal;
-  private readonly _limit: number;
+  private readonly _limit: number | undefined;
 
-  constructor(usageLimit: number, initialUsage: number) {
+  constructor(usageLimit: number | undefined, initialUsage: number) {
     this._limit = usageLimit;
     this._accumulated = new Decimal(initialUsage);
   }
@@ -63,11 +68,9 @@ export class MeteringCounter {
    */
   recordUsage(usage: number): MeteringResult {
     this._accumulated = this._accumulated.plus(new Decimal(usage));
-
-    return {
-      accumulated: this._accumulated.toNumber(),
-      limit: this._limit,
-    };
+    const accumulated = this._accumulated.toNumber();
+    // Omit rather than send `limit: undefined`: the key's absence is the "no own quota" signal.
+    return this._limit === undefined ? { accumulated } : { accumulated, limit: this._limit };
   }
 
   /** Current accumulated usage (for logging / diagnostics). */
@@ -75,8 +78,8 @@ export class MeteringCounter {
     return this._accumulated.toNumber();
   }
 
-  /** Plan usage limit (for logging / diagnostics). */
-  get limit(): number {
+  /** The account's own usage limit, if any (for logging / diagnostics). */
+  get limit(): number | undefined {
     return this._limit;
   }
 }
@@ -91,7 +94,7 @@ let counter: MeteringCounter | undefined;
  * Initialize the global metering counter. Called once at startup from
  * `index.ts` (default-on, unless `KIRO2CLAUDE_METERING_DISABLE=true`).
  */
-export function initMeteringCounter(usageLimit: number, initialUsage: number): void {
+export function initMeteringCounter(usageLimit: number | undefined, initialUsage: number): void {
   counter = new MeteringCounter(usageLimit, initialUsage);
 }
 

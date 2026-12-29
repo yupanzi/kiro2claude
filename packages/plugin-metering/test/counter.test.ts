@@ -81,6 +81,15 @@ describe('MeteringCounter', () => {
     expect(counter.accumulated).toBe(5469.38);
     expect(counter.limit).toBe(10000);
   });
+
+  it('without an own limit accumulates and omits the limit key', () => {
+    const counter = new MeteringCounter(undefined, 2);
+    const result = counter.recordUsage(1.5);
+
+    expect(result).toEqual({ accumulated: 3.5 });
+    expect('limit' in result).toBe(false);
+    expect(counter.limit).toBeUndefined();
+  });
 });
 
 // ============================================================================

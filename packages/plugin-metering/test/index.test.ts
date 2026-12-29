@@ -28,11 +28,16 @@ const noopLogger = {
 function makeCtx(opts: {
   env?: NodeJS.ProcessEnv;
   snapshot?: UsageSnapshot;
+  /** getUsageLimits rejects with this instead of returning a snapshot. */
+  snapshotError?: Error;
   logger?: PluginLogger;
 }): { ctx: PluginContext; getHook: () => UsageFinishHook | undefined } {
   let hook: UsageFinishHook | undefined;
   const usageLimits: UsageLimitsProvider = {
-    getUsageLimits: async () => opts.snapshot ?? { limit: 10000, current: 0 },
+    getUsageLimits: async () => {
+      if (opts.snapshotError) throw opts.snapshotError;
+      return opts.snapshot ?? { limit: 10000, current: 0 };
+    },
   };
   const ctx = {
     app: {} as unknown,
@@ -88,24 +93,77 @@ describe('plugin-metering bootstrap', () => {
     };
   }
 
-  it('credit-pool seat without a per-user quota idles with info, not warn', async () => {
+  const POOLED = { kind: 'pooled', overageEnabled: false } as const;
+
+  it('credit-pool seat without a per-user limit reports every request, info not warn', async () => {
     const { logger, lines } = recordingLogger();
     const { ctx, getHook } = makeCtx({
       logger,
-      snapshot: { limit: 0, current: 0, subscription: { kind: 'pooled', overageEnabled: false } },
+      snapshot: { limit: 0, current: 12.5, subscription: POOLED },
     });
     await meteringPlugin.register(ctx);
-    expect(getHook()).toBeUndefined();
     expect(lines.some(([level]) => level === 'warn')).toBe(false);
     expect(lines).toContainEqual(['info', expect.stringContaining('credit-pool seat')]);
+
+    const { event, extensions } = makeEvent(3.5);
+    await getHook()!(event);
+    // The pool-wide total is not this account's quota: no `limit`, but accumulated still runs.
+    expect(extensions.get('kiro_metering')).toEqual({
+      unit: 'credit',
+      unitPlural: 'credits',
+      usage: 3.5,
+      accumulated: 16,
+    });
   });
 
-  it('zero limit on a non-pool account still warns', async () => {
+  it('credit-pool seat with a per-user limit reports that limit', async () => {
+    const { ctx, getHook } = makeCtx({
+      snapshot: { limit: 100, current: 80, subscription: POOLED },
+    });
+    await meteringPlugin.register(ctx);
+
+    const { event, extensions } = makeEvent(2);
+    await getHook()!(event);
+    expect(extensions.get('kiro_metering')).toMatchObject({
+      usage: 2,
+      accumulated: 82,
+      limit: 100,
+    });
+  });
+
+  it('zero limit on a non-pool account warns but still reports credits', async () => {
     const { logger, lines } = recordingLogger();
     const { ctx, getHook } = makeCtx({ logger, snapshot: { limit: 0, current: 0 } });
     await meteringPlugin.register(ctx);
-    expect(getHook()).toBeUndefined();
     expect(lines).toContainEqual(['warn', expect.stringContaining('zero limit')]);
+
+    const { event, extensions } = makeEvent(1.25);
+    await getHook()!(event);
+    const m = extensions.get('kiro_metering') as Record<string, unknown>;
+    expect(m.usage).toBe(1.25);
+    expect('limit' in m).toBe(false);
+  });
+
+  it('quota read failure still reports per-request credits, without a running total', async () => {
+    const { logger, lines } = recordingLogger();
+    const { ctx, getHook } = makeCtx({
+      logger,
+      snapshotError: new Error('Insufficient permissions to fetch usage limits'),
+    });
+    await meteringPlugin.register(ctx);
+    expect(lines).toContainEqual([
+      'warn',
+      expect.stringContaining('failed to read upstream quota'),
+    ]);
+
+    const { event, extensions } = makeEvent(0.7);
+    await getHook()!(event);
+    // No baseline → no accumulated / limit; the per-request credit is never withheld.
+    expect(extensions.get('kiro_metering')).toEqual({
+      unit: 'credit',
+      unitPlural: 'credits',
+      usage: 0.7,
+    });
   });
 });
 
@@ -201,7 +259,7 @@ describe('plugin-metering enablement', () => {
     expect(getHook()).toBeUndefined();
   });
 
-  it('goes idle when usage-limits capability is absent', async () => {
+  it('without the usage-limits capability still reports per-request credits', async () => {
     let hook: UsageFinishHook | undefined;
     const ctx = {
       app: {} as unknown,
@@ -212,6 +270,14 @@ describe('plugin-metering enablement', () => {
       getCapability: () => undefined,
     } as unknown as PluginContext;
     await meteringPlugin.register(ctx);
-    expect(hook).toBeUndefined();
+    expect(hook).toBeDefined();
+
+    const { event, extensions } = makeEvent(2);
+    await hook!(event);
+    expect(extensions.get('kiro_metering')).toEqual({
+      unit: 'credit',
+      unitPlural: 'credits',
+      usage: 2,
+    });
   });
 });
