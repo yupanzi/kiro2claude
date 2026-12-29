@@ -1,3 +1,10 @@
+## [2.3.1](https://github.com/yupanzi/kiro2claude/compare/v2.3.0...v2.3.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **plugin-metering:** 共享额度池席位每次请求也输出 credit ([9782140](https://github.com/yupanzi/kiro2claude/commit/97821406feb68e6fecd0bd3d9d8d2fae3f0a97e4))
+
 # [2.3.0](https://github.com/yupanzi/kiro2claude/compare/v2.2.0...v2.3.0) (2026-12-28)
 
 
